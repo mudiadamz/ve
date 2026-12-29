@@ -75,6 +75,32 @@ ve script.py:120    open it at line 120
 | `:q` | leave (`:q!` throws your changes away) |
 | `?` | every key |
 
+## Supported languages
+
+| Language | Files | Colours | `:run` | Language server |
+| --- | --- | --- | --- | --- |
+| Python | `.py` `.pyw` `.pyi` | yes | yes | yes |
+| JavaScript | `.js` `.mjs` `.cjs` `.jsx` | yes | yes | yes |
+| TypeScript | `.ts` `.tsx` | yes | yes | yes |
+| Shell | `.sh` `.bash` `.zsh`, Makefile, Dockerfile | yes | scripts only | your own |
+| PowerShell | `.ps1` `.psm1` `.psd1` | yes | `.ps1` | your own |
+| Go | `.go` | yes | yes | your own |
+| Rust | `.rs` | yes | with cargo | your own |
+| Java | `.java` | yes | yes | your own |
+| Kotlin | `.kt` | as Java | your own | your own |
+| C, C++ | `.c` `.h` `.cpp` `.hpp` `.cc` `.cxx` | yes | your own | your own |
+| C# | `.cs` | as C | your own | your own |
+| HTML, XML, SVG, Vue | `.html` `.htm` `.xml` `.svg` `.vue` | yes | your own | your own |
+| CSS, SCSS | `.css` `.scss` | yes | your own | your own |
+| JSON | `.json` `.jsonc` | yes | your own | your own |
+| YAML | `.yml` `.yaml` | yes | your own | your own |
+| TOML, INI | `.toml` `.ini` `.cfg` `.conf` | yes | your own | your own |
+| SQL | `.sql` | yes | your own | your own |
+| Markdown | `.md` `.markdown` | yes | your own | your own |
+| Diffs | `.diff` `.patch` | yes | your own | your own |
+
+"Your own" is one line in `:settings`: `run php = php`, `lsp php = intelephense --stdio`. A language that is not here can [borrow the colours of one that is](#other-file-extensions).
+
 ## Run your code
 
 - `:run` saves the file and runs it: Python, JavaScript, TypeScript, PowerShell, shell, Java, Go, and Rust with cargo. `:run a b` gives it words.
