@@ -1,0 +1,29 @@
+# Plan: ve for other people
+
+Someone who has never seen ve can install it, learn it and trust it with a file.
+
+## 1.0 - ready to hand over
+
+- [x] A project of its own, out of common-scripts
+- [x] Windows download that needs no Python, with an installer and an uninstaller
+- [x] Linux and macOS: `install.sh`
+- [x] `ve --tutor`: the keys by doing them
+- [x] `:settings`: settings that stay
+- [x] `ve --version`, and a clear word for an option it does not have
+- [x] README for users
+- [x] Tests on Windows, Linux and macOS, and a release from a tag (workflows written; they run once this is on GitHub)
+- [ ] On GitHub, with a licence (Adam decides: public or private, which licence)
+- [ ] Tag `v1.0.0`: the first downloads
+
+## 1.1 - what people will miss first
+
+- [ ] Mouse clicks and drags on Windows
+- [ ] Paste from the system clipboard with `p` (copying to it works already)
+- [ ] Unsaved text kept when the terminal is closed or the PC stops
+- [ ] Several files: `ve a b`, `:n`, `:b`
+
+## Later
+
+- [ ] `winget install`, `brew install`
+- [ ] A signed `ve.exe`, so Windows does not warn
+- [ ] Colours for a light terminal

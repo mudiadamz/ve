@@ -1,0 +1,76 @@
+# ve
+
+A text editor for the terminal, with Vim's keys and easier to read.
+
+- **Vim's keys as you know them**: motions, operators, text objects, counts, `.`, visual mode, `:s`, search.
+- **It tells you what it is doing**: the mode in colour, the keys worth knowing beside it. Stop after `d` or `c` and it shows what can follow.
+- **Easy on the eyes**: soft colours for Python, JavaScript, TypeScript, JSON, Markdown, shell, PowerShell, Java, C, C++, Rust, Go, HTML, CSS, YAML, TOML, SQL and diffs.
+- **Careful with your files**: saved whole or not at all, line endings and encoding kept, a file changed by another program not saved over, unsaved work never thrown away silently.
+
+## Install
+
+### Windows
+
+1. Unpack `ve-VERSION-windows-x64.zip`. It needs nothing else, not even Python.
+2. In that folder, run:
+
+   ```
+   powershell -ExecutionPolicy Bypass -File install.ps1
+   ```
+3. Open a **new** terminal and type `ve --tutor`.
+
+`ve.exe` is not signed, so Windows may warn the first time.
+
+### Linux and macOS
+
+Needs Python 3.8 or newer.
+
+```
+tar xzf ve-VERSION.tar.gz
+cd ve-VERSION
+sh install.sh
+```
+
+**Update**: the same again, from the newer download.
+**Remove**: `powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`, or `sh install.sh --uninstall`. Your settings stay.
+
+## The first five minutes
+
+```
+ve --tutor          learn the keys by doing them
+ve notes.md         open a file, or start a new one
+ve script.py:120    open it at line 120
+```
+
+| Key | What it does |
+| --- | --- |
+| `i` | start writing |
+| `esc` | done writing |
+| `ctrl-s` | save |
+| `u` | undo |
+| `/` | search |
+| `:q` | leave (`:q!` throws your changes away) |
+| `?` | every key |
+
+## Settings
+
+`:settings` opens your settings: take the `#` off a line, then `:w`. They hold for every file.
+`:set wrap` and the like change only the file you are in.
+
+| Setting | What it does |
+| --- | --- |
+| `wrap` / `nowrap` | long lines wrapped at a word, or running off the side |
+| `nu` / `rnu` | line numbers, or counted from the line you are on |
+| `ts=4` | how wide a tab is |
+| `sw=4` | spaces for one indentation, in a file that has none yet |
+| `list` / `nolist` | spaces at a line's end shown as dots |
+| `mouse` / `nomouse` | the mouse for ve, or left to the terminal |
+
+`NO_COLOR=1` turns the colours off.
+
+## Good to know
+
+- One file at a time: no splits, tabs or plugins.
+- On Windows the mouse wheel scrolls; clicking and dragging work on Linux and macOS only, so far.
+- Save before you close the terminal's window: ve cannot ask then, and unsaved text is lost.
+- If ve stops on a bug, your unsaved text is kept beside the file as `NAME.ve-rescue`.

@@ -6,6 +6,8 @@ ve - a text editor for the terminal, with Vim's keys and easier to read.
     ve FILE:12            ... at line 12 (as grep and compilers print it)
     ve +12 FILE           ... the same
     ve                    an empty page; :w NAME gives it a name
+    ve --tutor            the keys by doing them, in about five minutes
+    ve --version          which ve this is
 
 Vim's keys, as you know them: hjkl, w b e, 0 ^ $, gg G, f t ; ,, %, { },
 counts (3j, d2w), operators with motions and text objects (dw, ci", da(,
@@ -33,7 +35,7 @@ And it tells you what it is doing:
     - type : and the commands that start so show over the line, with
       what each does; tab completes a command or a file's name;
     - the mouse: a click puts the cursor there, a drag selects, the wheel
-      scrolls;
+      scrolls (on Windows the wheel only, so far);
     - ctrl-s saves in any mode; ctrl-c leaves (asking first if there is
       something unsaved); quitting never throws away work silently.
 
@@ -43,6 +45,9 @@ at all (written beside it, then put in its place), with its line endings
 (LF or CRLF), its encoding and whether it ended with a newline kept; one
 changed on disk since it was opened is not saved over without :w!. If
 ve itself trips over a bug, it says so and your text stays as it was.
+
+Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
+a line: :settings opens it.
 
 ? in ve: every key. Needs Python 3.8+, nothing else; Windows, macOS, Linux.
 """
@@ -60,6 +65,7 @@ import time
 import traceback
 import unicodedata
 
+VERSION = "1.0.0"
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 E = "\033"
@@ -797,6 +803,7 @@ EX_HELP = [
     ("s", "s/this/that/g", "replace (% before s: in the whole file; i: any case)"),
     ("%s", "%s/this/that/g", "replace in the whole file"), ("set", "set wrap · nowrap · nu · rnu · ts=4 · mouse",
                                                              "a setting"),
+    ("settings", "settings", "the settings kept for every file"),
     ("noh", "noh", "stop lighting what was searched"), ("sort", "sort", "sort the lines (or the selected ones)"),
     ("d", "d", "delete the line (or the selected ones)"), ("help", "help", "every key"),
     ("NUMBER", "12", "go to line 12 ($ the last)"),
@@ -842,7 +849,8 @@ KEYS = [
     ("Selecting", "o", "go to the other end of the selection"),
     ("Selecting", "iw i\" i( ...", "select a word, inside quotes, inside brackets"),
     ("Selecting", "gv", "select the last selection again"),
-    ("Selecting", "mouse", "a click puts the cursor there, a drag selects, the wheel scrolls"),
+    ("Selecting", "mouse", "a click puts the cursor there, a drag selects, the wheel scrolls" +
+     (" (on Windows the wheel only, so far)" if WINDOWS else "")),
     ("Searching", "/", "search (lit as you type; any case unless you type a capital); enter to stay there"),
     ("Searching", "n N", "the next match, the one before"),
     ("Searching", "* #", "the word under the cursor, onward or back"),
@@ -858,6 +866,7 @@ KEYS = [
     ("Commands", ":s/a/b/g  :%s/a/b/g", "replace a with b on the line, in the file (\\1 and & in b)"),
     ("Commands", ":set wrap  nowrap", "long lines wrapped at a word, or running off the side"),
     ("Commands", ":set nu  rnu  ts=4", "line numbers, numbers counted from here, tab width"),
+    ("Commands", ":settings", "the settings kept for every file, one a line; saved, they work at once"),
     ("Commands", ":sort  :d  :noh", "sort the lines, delete them, stop lighting matches"),
     ("Commands", "?  f1  :help", "this list"),
 ]
@@ -909,6 +918,37 @@ def keep_place(path, row, col):
             json.dump(places, f)
     except OSError:
         pass
+
+
+SETTINGS_START = """\
+# ve's settings, one a line. Take the # off a line to use it, then :w
+# wrap      long lines wrapped at a word, in every file (nowrap: in none)
+# rnu       line numbers counted from the line you are on
+# nonu      no line numbers
+# nolist    spaces at a line's end not shown as dots
+# nomouse   the mouse left to the terminal
+# ts=8      how wide a tab is (4 when not set)
+# sw=2      spaces for one indentation, in a file that has none yet
+"""
+
+
+def settings_file():
+    if os.environ.get("VE_SETTINGS"):
+        return os.environ["VE_SETTINGS"]
+    if WINDOWS:
+        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ve", "settings.txt")
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.txt")
+
+
+def read_settings():
+    """The settings kept for every file: ["wrap", "ts=2"]. What follows a #
+    is a remark; a "set" before one, as in a .vimrc, is fine."""
+    try:
+        with open(settings_file(), encoding="utf-8-sig", errors="replace") as f:
+            words = " ".join(line.split("#")[0] for line in f).split()
+    except OSError:
+        return []
+    return [w for w in words if w != "set"]
 
 
 def load_text(path):
@@ -1064,6 +1104,16 @@ class Editor:
         self.press_at = None
         self.auto_indented = None       # the line an enter or o indented, till something is typed on it
         self.adjusted = False           # an operator's range made whole lines by Vim's rules
+
+    def load_settings(self):
+        """The settings kept for every file, put to work on this one."""
+        msg = self.msg
+        for opt in read_settings():
+            if opt.startswith(("sw=", "shiftwidth=")) and any(x[:1] in (" ", "\t") and x.strip() for x in self.lines[:5000]):
+                continue                            # (the file has its own indentation)
+            if not self.set_option(opt):
+                msg = ("your settings: %s is not one · :settings opens them" % opt, "error")
+        self.msg = msg
 
     # ------------------------------------------------------- the text ---
 
@@ -2611,6 +2661,8 @@ class Editor:
             self.hl_search = False
         elif base in ("set", "se"):
             self.set_option(arg)
+        elif base == "settings":
+            self.edit_settings(bang)
         elif base in ("h", "help", "keys"):
             self.help_top = 0
         elif base in ("d", "delete"):
@@ -2712,10 +2764,23 @@ class Editor:
                 self.list = on
             else:
                 self.say("not a setting: %s (wrap, nu, rnu, ts=4, sw=4, mouse, list)" % opt, "error")
-                return
+                return False
         self.say("wrap %s · numbers %s · tab %d · indent %s" % (
             "on" if self.wrap else "off", "relative" if self.relative else "on" if self.number else "off",
             self.ts, "tab" if self.indent == "\t" else "%d spaces" % len(self.indent)))
+        return True
+
+    def edit_settings(self, force):
+        path = settings_file()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+        except OSError:
+            pass                                    # (:w says what is wrong)
+        self.edit(path, force)
+        if self.path == os.path.abspath(path) and not os.path.exists(path):
+            self.lines = SETTINGS_START.rstrip("\n").split("\n")
+            self.hl_states, self.hl_valid = [None], 0
+            self.say("your settings: take the # off a line, then :w")
 
     def edit(self, path, force):
         if not path:
@@ -2740,12 +2805,15 @@ class Editor:
         history, search, reg = self.history, self.search, self.reg
         self.__dict__.update(other.__dict__)
         self.history, self.search, self.reg = history, search, reg
+        self.load_settings()
+        trouble = self.msg if self.msg[1] == "error" else None
         place = read_places().get(self.path)
         if place:
             self.r, self.c = place
             self.clamp()
             self.top = max(0, self.r - self.text_rows() // 2)
         self.say("%s · %d lines" % (self.display_name(), len(self.lines)))
+        self.msg = trouble or self.msg
 
     def write(self, path=None, force=False):
         """Save; True when it was."""
@@ -2777,6 +2845,8 @@ class Editor:
                 self.lang = LANGS[detect_lang(target, self.lines[0])]
                 self.hl_states, self.hl_valid = [None], 0
         self.say("saved %s · %d lines · %s" % (os.path.basename(target), len(self.lines), human(size)))
+        if target == os.path.abspath(settings_file()):
+            self.load_settings()
         return True
 
     def ask_quit(self):
@@ -3493,6 +3563,81 @@ def log_error():
         pass
 
 
+TUTOR = """\
+# ve in five minutes
+
+This page is for trying things: nothing here is saved.
+Do each step where it stands. A wrong key? Press esc, then u to undo.
+
+## 1. Moving
+
+Press j to go down and k to go up. The arrows work too.
+On a line, w goes to the next word and b back a word.
+0 goes to the start of the line, $ to its end.
+Now go down with j to step 2.
+
+## 2. Writing
+
+ve starts in NORMAL: keys are commands. i starts writing (INSERT, at the
+bottom left), and esc is back to NORMAL.
+Put the cursor on the X below, press x to delete it, then i, write your
+name, and press esc.
+
+My name is X
+
+## 3. Deleting, and taking it back
+
+dd deletes a line. Try it on the second of these:
+
+keep this line
+delete this line
+keep this line too
+
+u undoes it, and ctrl-r does it again.
+
+## 4. A verb and how far
+
+d deletes, c changes, y copies - then say how far: w a word, $ to the
+end of the line. dw deletes a word.
+Put the cursor on the first "very" and press dw twice:
+
+This is a very very short line
+
+i means inside: go inside the quotes, press ci" and write something else:
+
+colour = "grey"
+
+Not sure what can follow d? Press d and wait: ve shows it.
+
+## 5. Copying
+
+yy copies a line, p puts it below. Try it here:
+
+copy me
+
+v selects as you move, y copies what is selected, p puts it back.
+
+## 6. Finding
+
+/ searches: type /verb and press enter. n goes to the next one, N back.
+esc stops lighting them.
+
+## 7. Saving and leaving
+
+ctrl-s or :w saves, :q leaves, :wq does both.
+:q! leaves and throws away what you changed.
+
+? shows every key, at any time.
+You are done: type :q! and press enter.
+"""
+
+
+def tutor(rows=24, cols=80):
+    ed = Editor(lines=TUTOR.rstrip("\n").split("\n"), rows=rows, cols=cols)
+    ed.lang, ed.wrap = LANGS["markdown"], True
+    return ed
+
+
 def parse_args(argv):
     """(path, line) from ve's arguments: FILE, FILE:12, +12 FILE."""
     path, line = None, None
@@ -3513,19 +3658,32 @@ def main(argv=None):
     if argv and argv[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
+    if argv and argv[0] in ("-V", "--version"):
+        print("ve " + VERSION)
+        return 0
+    lesson = argv == ["--tutor"]
+    if argv and argv[0] == "--":
+        argv = argv[1:]                             # (what follows is a file, whatever it starts with)
+    elif argv and argv[0].startswith("-") and not lesson:
+        print("ve: no option %s (ve -h lists them; a file named so: ve -- %s)" % (argv[0], argv[0]), file=sys.stderr)
+        return 2
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         print("ve needs a terminal to run in", file=sys.stderr)
         return 1
-    path, line = parse_args(argv)
+    path, line = (None, None) if lesson else parse_args(argv)
     if path and os.path.isdir(path):
-        print("ve: %s is a folder - lsx walks through folders" % path, file=sys.stderr)
+        print("ve: %s is a folder; ve opens files" % path, file=sys.stderr)
         return 1
     try:
         size = shutil.get_terminal_size((80, 24))
-        ed = Editor(path, rows=size.lines, cols=size.columns)
+        ed = tutor(size.lines, size.columns) if lesson else Editor(path, rows=size.lines, cols=size.columns)
     except (OSError, ValueError) as exc:
         print("ve: %s" % exc, file=sys.stderr)
         return 1
+    if not lesson:
+        ed.load_settings()
+    if not path and not lesson and not ed.msg[0]:
+        ed.say("an empty page · i to write · ? every key · new here? leave with :q, then ve --tutor")
     if line:
         ed.r = line - 1
     elif ed.path:

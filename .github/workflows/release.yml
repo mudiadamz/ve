@@ -1,0 +1,25 @@
+name: Release
+# A tag v1.2.3 (the VERSION in ve.py) builds the downloads and puts them on a
+# release of that name.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python build.py --check ${{ github.ref_name }}
+      - run: python -m unittest discover -s tests
+      - run: pip install pyinstaller
+      - run: python build.py
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "ve $GITHUB_REF_NAME" --generate-notes

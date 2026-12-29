@@ -1,5 +1,7 @@
 """ve's rules, without a terminal: keys go in as a person types them, the
 text and the screen come out."""
+import contextlib
+import io
 import os
 import re
 import shutil
@@ -12,19 +14,21 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ve  # noqa: E402
 
 TMP = tempfile.mkdtemp(prefix="ve-test-")
-BEFORE = os.environ.get("VE_PLACES")
+BEFORE = {name: os.environ.get(name) for name in ("VE_PLACES", "VE_SETTINGS")}
 
 
 def setUpModule():
     os.environ["VE_PLACES"] = os.path.join(TMP, "places.json")
+    os.environ["VE_SETTINGS"] = os.path.join(TMP, "settings", "settings.txt")     # (never the user's own)
     ve.copy_to_clipboard = lambda text: None          # (never the real clipboard)
 
 
 def tearDownModule():
-    if BEFORE is None:
-        os.environ.pop("VE_PLACES", None)
-    else:
-        os.environ["VE_PLACES"] = BEFORE
+    for name, value in BEFORE.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
     shutil.rmtree(TMP, ignore_errors=True)
 
 
@@ -538,7 +542,8 @@ class Files(unittest.TestCase):
         os.chmod(p, 0o755)
         ed = ve.Editor(p)
         typed(ed, "Ahi<esc>:w<enter>")
-        self.assertEqual(os.stat(p).st_mode & 0o777, 0o755)
+        if not ve.WINDOWS:                          # (Windows keeps no such permissions)
+            self.assertEqual(os.stat(p).st_mode & 0o777, 0o755)
         self.assertEqual([n for n in os.listdir(TMP) if n.endswith(".ve")], [])
 
     def test_a_file_changed_on_disk_is_not_saved_over(self):
@@ -758,6 +763,122 @@ class Screen(unittest.TestCase):
         typed(ed, "G")
         ed.render()
         self.assertTrue(ed.top <= ed.r < ed.top + ed.text_rows())
+
+
+class Settings(unittest.TestCase):
+    def setUp(self):
+        self.file = ve.settings_file()
+        shutil.rmtree(os.path.dirname(self.file), ignore_errors=True)
+
+    tearDown = setUp
+
+    def keep(self, words):
+        os.makedirs(os.path.dirname(self.file), exist_ok=True)
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write(words)
+
+    def test_none_kept(self):
+        self.assertEqual(ve.read_settings(), [])
+
+    def test_remarks_and_set_are_left_out(self):
+        self.keep("# mine\nset rnu  # counted\n\nts=8\n")
+        self.assertEqual(ve.read_settings(), ["rnu", "ts=8"])
+
+    def test_they_work_on_a_file(self):
+        self.keep("rnu\nts=8\nwrap\n")
+        ed = editor("a")
+        ed.load_settings()
+        self.assertEqual((ed.relative, ed.ts, ed.wrap), (True, 8, True))
+        self.assertEqual(ed.msg[0], "")
+
+    def test_a_file_keeps_its_own_indentation(self):
+        self.keep("sw=2\n")
+        for text_, indent in (("a", 2), ("if a:\n    b", 4)):
+            ed = editor(text_)
+            ed.load_settings()
+            self.assertEqual(len(ed.indent), indent, text_)
+
+    def test_a_wrong_one_is_named_and_the_rest_work(self):
+        self.keep("rainbow\nrnu\n")
+        ed = editor("a")
+        ed.load_settings()
+        self.assertIn("rainbow", ed.msg[0])
+        self.assertTrue(ed.relative)
+
+    def test_the_settings_command_starts_the_file_and_saving_uses_it(self):
+        ed = editor("a", ":settings<enter>")
+        self.assertEqual(ed.path, os.path.abspath(self.file))
+        self.assertFalse(ed.modified)
+        self.assertFalse(os.path.exists(self.file))
+        self.assertEqual(ve.read_settings(), [])
+        typed(ed, "Gornu<esc>")
+        self.assertFalse(ed.relative)
+        typed(ed, "0D:s/$/rnu/<enter>:w<enter>")
+        self.assertEqual(ve.read_settings(), ["rnu"])
+        self.assertTrue(ed.relative)
+
+    def test_every_line_of_the_start_is_a_setting(self):
+        for line in ve.SETTINGS_START.split("\n")[1:-1]:
+            self.assertTrue(editor("a").set_option(line.split()[1]), line)
+
+    def test_unsaved_work_is_not_left_for_them(self):
+        ed = editor("a", "x:settings<enter>")
+        self.assertIsNone(ed.path)
+        self.assertIn("not saved", ed.msg[0])
+
+
+class Tutor(unittest.TestCase):
+    """The lesson's steps, done as it says them."""
+
+    def at(self, line, nth=0):
+        ed = ve.tutor()
+        ed.r = [i for i, x in enumerate(ed.lines) if x == line][nth]
+        return ed
+
+    def test_writing(self):
+        ed = self.at("My name is X")
+        self.assertEqual(ed.lines[ed.r], "My name is X")
+        typed(ed, "$xaAda<esc>")
+        self.assertEqual(ed.lines[ed.r], "My name is Ada")
+
+    def test_deleting_and_taking_it_back(self):
+        ed = self.at("delete this line")
+        before = text(ed)
+        typed(ed, "dd")
+        self.assertNotIn("delete this line", ed.lines)
+        typed(ed, "u")
+        self.assertEqual(text(ed), before)
+
+    def test_a_verb_and_how_far(self):
+        ed = typed(self.at("This is a very very short line"), "wwwdwdw")
+        self.assertEqual(ed.lines[ed.r], "This is a short line")
+        ed = typed(self.at('colour = "grey"'), 'wwwci"blue<esc>')
+        self.assertEqual(ed.lines[ed.r], 'colour = "blue"')
+
+    def test_copying(self):
+        ed = typed(self.at("copy me"), "yyp")
+        self.assertEqual(ed.lines.count("copy me"), 2)
+
+    def test_finding_and_leaving(self):
+        ed = typed(ve.tutor(), "/verb<enter>")
+        self.assertIn("verb", ed.lines[ed.r])
+        self.assertTrue(typed(ed, "<esc>x:q!<enter>").quit)
+
+
+class CommandLine(unittest.TestCase):
+    def out(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ve.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_the_version(self):
+        self.assertEqual(self.out("--version"), (0, "ve %s\n" % ve.VERSION, ""))
+
+    def test_an_option_it_does_not_have(self):
+        code, _, err = self.out("--tutr")
+        self.assertEqual(code, 2)
+        self.assertIn("--tutr", err)
 
 
 if __name__ == "__main__":
