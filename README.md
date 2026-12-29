@@ -139,8 +139,8 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 
 | For | Formatter, from your PATH |
 | --- | --- |
-| Python | ruff, or black |
-| JavaScript, TypeScript, Vue, HTML, CSS, JSON, YAML, Markdown | prettier |
+| Python | ruff, or black (`pip install ruff`) |
+| JavaScript, TypeScript, Vue, HTML, CSS, JSON, YAML, Markdown | prettier (`npm install -g prettier`) |
 | Go, Rust | gofmt, rustfmt |
 | C, C++ | clang-format |
 | Java, Kotlin | google-java-format or clang-format, ktfmt |

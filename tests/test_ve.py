@@ -509,10 +509,12 @@ class Commands(unittest.TestCase):
         self.assertEqual((ed.line_text, ed.lit_hint()), ("wq", 1))
         self.assertIn("w [file]", [k for k, _ in ed.ex_hints()])            # (the list stays as it was)
         self.assertIn(ve.sgr(ve.UI["PICKED"]) + "wq", "".join(ed.render()[0]))
-        typed(ed, "<down>")                                                 # past the last: as typed
-        self.assertEqual((ed.line_text, ed.lit_hint()), ("w", None))
-        self.assertEqual(typed(ed, "<up>").line_text, "wq")
-        self.assertEqual(typed(ed, "<up><up>").line_text, "w")
+        typed(ed, "<down>")                                                 # past the last: the first
+        self.assertEqual((ed.line_text, ed.lit_hint()), ("w ", 0))
+        self.assertEqual(typed(ed, "<up>").line_text, "wq")                 # and round the other way
+        self.assertEqual(typed(ed, "<up>").line_text, "w ")
+        ed = editor("x", ":set wrap<enter>:<down><up>")                     # (not into the earlier ones)
+        self.assertEqual(ed.lit_hint(), len(ed.choosing["rows"]) - 1)
 
     def test_a_chosen_command_is_done_with_enter(self):
         self.assertEqual(editor("b\na", ":so<down><enter>").lines, ["a", "b"])
@@ -1093,7 +1095,11 @@ class Formatters(unittest.TestCase):
             for name, lang in (("Makefile", "shell"), ("a.ini", "ini"), ("a.svg", "html"), ("a.txt", "text")):
                 self.assertIsNone(ve.formatter("/x/" + name, lang)[0], name)
         with mock.patch.object(ve, "on_path", lambda name: None):
-            self.assertIn("ruff or black is not on PATH", ve.formatter("/x/a.py", "python")[1])
+            self.assertEqual(ve.formatter("/x/a.py", "python")[1], "ruff or black is not on PATH: pip install ruff")
+            for name, lang in (("a.js", "javascript"), ("a.jsx", "javascript"), ("a.ts", "javascript"), ("a.tsx", "javascript"),
+                               ("a.html", "html"), ("a.htm", "html"), ("a.css", "css"), ("a.scss", "css")):
+                self.assertEqual(ve.formatter("/x/" + name, lang)[1], "prettier is not on PATH: npm install -g prettier")
+            self.assertEqual(ve.formatter("/x/a.go", "go")[1], "gofmt is not on PATH")
 
     def test_your_own(self):
         own = {"sql": "mine -f %", "py": "off"}

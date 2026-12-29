@@ -1609,6 +1609,7 @@ FORMATTERS = {
     "lua": (["stylua", "--stdin-filepath", "%", "-"],),
     "toml": (["taplo", "fmt", "-"],),
 }
+FORMATTER_INSTALL = {"ruff": "pip install ruff", "prettier": "npm install -g prettier"}
 FORMAT_SECONDS = 5                  # ve stands still for it: not longer
 
 
@@ -1631,7 +1632,8 @@ def formatter(path, lang):
         if cmd:
             return [path if w == "%" else w for w in cmd], tool_name(words[0])
     if ways:
-        return None, "%s is not on PATH" % " or ".join(w[0] for w in ways)
+        how = "" if own else FORMATTER_INSTALL.get(ways[0][0], "")
+        return None, "%s is not on PATH" % " or ".join(w[0] for w in ways) + (how and ": " + how)
     return None, "no formatter for .%s files: put  %s: COMMAND  under formatters: in :settings" % (ext, ext) if ext else "no formatter for this file"
 
 
@@ -3934,9 +3936,9 @@ class Editor:
 
     def choose(self, step):
         """Up and down on a : line. Down goes into the list over it, each one
-        put in the line, up comes back out; up from the line as typed goes
-        through the earlier commands that start so, as in Vim. After :e and
-        the like they go through the files, as tab does."""
+        put in the line, and both go round at its ends; up from the line as
+        typed goes through the earlier commands that start so, as in Vim.
+        After :e and the like they go through the files, as tab does."""
         if self.completing:
             self.complete(step)
             return
@@ -3950,7 +3952,9 @@ class Editor:
             self.choosing = {"text": text, "older": older, "rows": rows, "at": 0}
         c = self.choosing
         at = c["at"] + step                     # (0 the line as typed, over it the list, under it the older)
-        if at > len(c["rows"]):
+        if c["at"] > 0:                         # in the list: round at its ends
+            at = (at - 1) % len(c["rows"]) + 1
+        elif at > len(c["rows"]):
             at = 0
         elif at < -len(c["older"]):
             at = c["at"] if c["older"] else len(c["rows"])
