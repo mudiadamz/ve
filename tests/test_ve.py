@@ -986,8 +986,38 @@ class Settings(unittest.TestCase):
         self.assertTrue(ed.relative)
 
     def test_every_line_of_the_start_is_a_setting(self):
-        for line in ve.SETTINGS_START.split("\n")[1:-1]:
+        options = ve.SETTINGS_START.split("\n#\n")[0].split("\n")[1:]
+        self.assertGreater(len(options), 5)
+        for line in options:
             self.assertTrue(editor("a").set_option(line.split()[1]), line)
+        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run "))))
+        self.assertEqual(ve.read_extensions(), ({"php": "c"}, {"php": "php"}, ""))
+
+    def test_an_extension_gets_a_language(self):
+        path = os.path.join(TMP, "a.PHP")
+        self.assertEqual(ve.Editor(path).lang.name, "text")
+        self.keep("wrap\next .php = c   # near enough\next txt=markdown\n")
+        self.assertEqual(ve.Editor(path).lang.name, "c")
+        self.assertEqual(ve.Editor(os.path.join(TMP, "a.txt")).lang.name, "markdown")
+        self.assertEqual(ve.Editor(os.path.join(TMP, "a.py")).lang.name, "python")
+        self.assertEqual(ve.read_settings(), ["wrap"])
+
+    def test_an_extension_gets_a_command(self):
+        with mock.patch.object(ve.shutil, "which", lambda name, *a, **kw: "/bin/" + name if name != "gone" else None):
+            self.keep("run php = php -f\nrun lua = lua % --last\nrun py = python3.12\nrun x = gone\n")
+            self.assertEqual(ve.runner("/x/a.php")[0], ["/bin/php", "-f", "/x/a.php"])
+            self.assertEqual(ve.runner("/x/a.lua")[0], ["/bin/lua", "/x/a.lua", "--last"])
+            self.assertEqual(ve.runner("/x/a.py")[0], ["/bin/python3.12", "/x/a.py"])
+            self.assertIn("gone", ve.runner("/x/a.x")[1])
+            self.assertIn("run rb = COMMAND", ve.runner("/x/a.rb")[1])
+
+    def test_an_extension_line_that_is_wrong_is_named(self):
+        for line, said in (("ext php = klingon", "no language klingon"), ("ext php", "ext php = c"), ("run php =", "run php = php")):
+            self.keep(line + "\nrnu\n")
+            ed = editor("a")
+            ed.load_settings()
+            self.assertIn(said, ed.msg[0])
+            self.assertTrue(ed.relative)
 
     def test_unsaved_work_is_not_left_for_them(self):
         ed = editor("a", "x:settings<enter>")

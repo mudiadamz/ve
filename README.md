@@ -72,6 +72,19 @@ ve script.py:120    open it at line 120
 | `list` / `nolist` | spaces at a line's end shown as dots |
 | `mouse` / `nomouse` | the mouse for ve, or left to the terminal |
 
+### Other file extensions
+
+In `:settings`, one a line:
+
+```
+ext php = c          .php files get the colours of C
+run php = php        what :run does with them; the file goes on the end
+run lua = lua % -v   or where a % stands
+```
+
+Languages for `ext`: python, javascript, json, shell, powershell, java, c, rust, go, css, yaml, ini, sql, markdown, html, diff, text.
+A line of yours goes before what ve does by itself, so `run py = py -3.12` works too.
+
 `NO_COLOR=1` turns the colours off.
 
 ## Good to know

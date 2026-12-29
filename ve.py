@@ -52,7 +52,9 @@ after it brings the text back. :!command runs any command so, % in it the
 file's name. Both run in the file's folder.
 
 Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
-a line: :settings opens it.
+a line: :settings opens it. There you also say what ve does with an
+extension it does not know: "ext php = c" colours .php files as C, and
+"run php = php" is what :run does with them.
 
 ? in ve: every key. Needs Python 3.8+, nothing else; Windows, macOS, Linux.
 """
@@ -72,7 +74,7 @@ import time
 import traceback
 import unicodedata
 
-VERSION = "1.1.0"
+VERSION = "1.2.0"
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 E = "\033"
@@ -878,6 +880,8 @@ KEYS = [
     ("Commands", ":set wrap  nowrap", "long lines wrapped at a word, or running off the side"),
     ("Commands", ":set nu  rnu  ts=4", "line numbers, numbers counted from here, tab width"),
     ("Commands", ":settings", "the settings kept for every file, one a line; saved, they work at once"),
+    ("Commands", "ext php = c", "in the settings: .php files in the colours of C"),
+    ("Commands", "run php = php", "in the settings: what :run does with .php files"),
     ("Commands", ":sort  :d  :noh", "sort the lines, delete them, stop lighting matches"),
     ("Commands", "?  f1  :help", "this list"),
 ]
@@ -940,6 +944,11 @@ SETTINGS_START = """\
 # nomouse   the mouse left to the terminal
 # ts=8      how wide a tab is (4 when not set)
 # sw=2      spaces for one indentation, in a file that has none yet
+#
+# Extensions: which language colours them, and what :run does with them
+# (the file goes on the end, or where a % stands).
+# ext php = c
+# run php = php
 """
 
 
@@ -951,15 +960,52 @@ def settings_file():
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.txt")
 
 
-def read_settings():
-    """The settings kept for every file: ["wrap", "ts=2"]. What follows a #
-    is a remark; a "set" before one, as in a .vimrc, is fine."""
+EXT_LINE = re.compile(r"(ext|run)\b(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
+
+
+def settings_lines():
+    """The settings file's lines; what follows a # is a remark."""
     try:
         with open(settings_file(), encoding="utf-8-sig", errors="replace") as f:
-            words = " ".join(line.split("#")[0] for line in f).split()
+            return [line for line in (x.split("#")[0].strip() for x in f) if line]
     except OSError:
         return []
+
+
+def read_settings():
+    """The settings kept for every file: ["wrap", "ts=2"]. A "set" before
+    one, as in a .vimrc, is fine."""
+    words = " ".join(line for line in settings_lines() if not EXT_LINE.match(line)).split()
     return [w for w in words if w != "set"]
+
+
+def read_extensions():
+    """What the settings say of extensions: ({"php": "c"} their language,
+    {"php": "php -f"} what runs them, what is wrong with a line or "")."""
+    langs, runs, wrong = {}, {}, ""
+    for line in settings_lines():
+        m = EXT_LINE.match(line)
+        if not m:
+            continue
+        kind, ext, value = m.groups()
+        if not ext:
+            wrong = "%s: write it as %s" % (line, "ext php = c" if kind == "ext" else "run php = php")
+        elif kind == "run":
+            runs[ext.lower()] = value
+        elif value.lower() in LANGS:
+            langs[ext.lower()] = value.lower()
+        else:
+            wrong = "%s: no language %s (there are %s)" % (line, value, " ".join(sorted(LANGS)))
+    return langs, runs, wrong
+
+
+def ext_of(path):
+    return os.path.splitext(path or "")[1][1:].lower()
+
+
+def lang_of(path, first_line=""):
+    """A file's language: what the settings say of its extension, else ve's own guess."""
+    return read_extensions()[0].get(ext_of(path)) or detect_lang(path, first_line)
 
 
 def load_text(path):
@@ -1049,9 +1095,27 @@ def git_bash():
     return None
 
 
+def unquoted(words):
+    """Words split the Windows way still have their quotes: off with them."""
+    if not WINDOWS:
+        return words
+    return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+
+
 def runner(path, first_line=""):
     """(the command that runs this file, "") or (None, why not)."""
-    lang, ext = detect_lang(path, first_line), os.path.splitext(path)[1].lower()
+    own = read_extensions()[1].get(ext_of(path))
+    if own:
+        try:
+            words = unquoted(shlex.split(own, posix=not WINDOWS))
+        except ValueError:
+            return None, "your settings: a quote is not closed: %s" % own
+        found = shutil.which(words[0])
+        if not found:
+            return None, "your settings run it with %s, which is not here" % words[0]
+        rest = [path if w == "%" else w for w in words[1:]]
+        return [found] + rest + ([] if "%" in words[1:] else [path]), ""
+    lang, ext = lang_of(path, first_line), os.path.splitext(path)[1].lower()
     if ext in (".ts", ".tsx", ".jsx"):
         ways = (["tsx"], ["bun"], ["deno", "run"]) + ((["node"],) if ext == ".ts" else ())
     elif lang == "rust":
@@ -1081,6 +1145,8 @@ def runner(path, first_line=""):
     elif ext == ".java":
         ways = (["java"],)
     else:
+        if ext:
+            return None, "no way known to run it: put  run %s = COMMAND  in :settings, or use :!command" % ext[1:]
         return None, "no way known to run this file: :!command runs it your way"
     for way in ways:
         found = shutil.which(way[0])
@@ -1176,7 +1242,7 @@ class Editor:
         self.last_find = None
         self.dot, self.recording, self.replaying = [], False, False
         self.search_origin = None
-        self.lang = LANGS[detect_lang(self.path, self.lines[0] if self.lines else "")]
+        self.lang = LANGS[lang_of(self.path, self.lines[0] if self.lines else "")]
         self.wrap = self.lang.name in PROSE
         self.number, self.relative, self.ts, self.list = True, False, 4, True
         self.mouse = True
@@ -1204,6 +1270,9 @@ class Editor:
                 continue                            # (the file has its own indentation)
             if not self.set_option(opt):
                 msg = ("your settings: %s is not one · :settings opens them" % opt, "error")
+        wrong = read_extensions()[2]
+        if wrong:
+            msg = ("your settings: " + wrong, "error")
         self.msg = msg
 
     # ------------------------------------------------------- the text ---
@@ -2884,8 +2953,7 @@ class Editor:
         except ValueError:
             self.say("a quote is not closed: %s" % words, "error")
             return
-        if WINDOWS:
-            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+        words = unquoted(words)
         cmd, why = runner(self.path, self.lines[0])
         if not cmd:
             self.say(why, "error")
@@ -2999,7 +3067,7 @@ class Editor:
             self.mtime = os.path.getmtime(target)
             self.readonly = False
             if self.lang.name == "text":
-                self.lang = LANGS[detect_lang(target, self.lines[0])]
+                self.lang = LANGS[lang_of(target, self.lines[0])]
                 self.hl_states, self.hl_valid = [None], 0
         self.say("saved %s · %d lines · %s" % (os.path.basename(target), len(self.lines), human(size)))
         if target == os.path.abspath(settings_file()):
