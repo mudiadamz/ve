@@ -13,12 +13,14 @@ Someone who has never seen ve can install it, learn it and trust it with a file.
 - [x] README for users
 - [x] Tests on Windows, Linux and macOS, and a release from a tag (workflows written; they run once this is on GitHub)
 - [ ] On GitHub, with a licence (Adam decides: public or private, which licence)
-- [ ] Tag `v1.2.0`: the first downloads
+- [ ] Tag `v1.3.0`: the first downloads
 
 ## Next - what people will miss first
 
 - [x] Running the file: `:run`, `:!command` (1.1.0)
 - [x] Other extensions: `ext php = c`, `run php = php` in the settings (1.2.0)
+- [x] Language servers: problems, `K`, `gd`, suggestions (1.3.0)
+- [ ] Language servers: rename, every use of a name, format, quick fixes
 - [ ] Mouse clicks and drags on Windows
 - [ ] Paste from the system clipboard with `p` (copying to it works already)
 - [ ] Unsaved text kept when the terminal is closed or the PC stops

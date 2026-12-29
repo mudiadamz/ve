@@ -933,6 +933,214 @@ class LsxBar(unittest.TestCase):
         self.assertIsNone(ve.read_bar(p))
 
 
+class LanguageServer(unittest.TestCase):
+    """The whole way, through a server's pipes: tests/fake_server.py."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=TMP)
+        fake = [sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "fake_server.py")]
+        patch = mock.patch.object(ve.Code, "choose", lambda code, ed: (fake, "fake") if ed.path and ed.use_lsp else (None, "none here"))
+        patch.start()
+        self.addCleanup(patch.stop)
+        with open(os.path.join(self.tmp, "other.zz"), "w") as f:
+            f.write("first\nsecond\n")
+
+    def open(self, text_, **kw):
+        path = os.path.join(self.tmp, "a.zz")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text_)
+        ed = ve.Editor(path, rows=kw.get("rows", 14), cols=70)
+        ed.code = ve.Code()
+        self.addCleanup(ed.code.stop)
+        return ed
+
+    def until(self, ed, done):
+        end = time.time() + 10
+        while time.time() < end:
+            ed.last_key_at = 0
+            ed.code.tick(ed)
+            if done():
+                return
+            time.sleep(0.005)
+        self.fail("it never came: %r %r" % (ed.msg, ed.code.why))
+
+    def test_problems_are_marked_and_gone_to(self):
+        ed = self.open("fine\n\U0001d4b3 BAD x\nWARN HINT\n")
+        self.until(ed, lambda: len(ed.problems()) == 2)
+        rows = ed.render()[0]
+        self.assertIn("1 error · 1 warning", plain(rows[0]))
+        self.assertIn("●", plain(rows[2]).split("x")[0])
+        self.assertIn("BAD is wrong", plain(rows[2]))
+        self.assertNotIn("more of it", plain(rows[2]))
+        typed(ed, "]d")
+        self.assertEqual((ed.r, ed.c), (1, 2))
+        typed(ed, "]d")
+        self.assertEqual((ed.r, ed.c, ed.msg[1]), (2, 0, "warn"))
+        typed(ed, "]d")
+        self.assertEqual(ed.r, 1)
+        typed(ed, "[d")
+        self.assertEqual(ed.r, 2)
+
+    def test_a_change_is_told_and_the_mark_goes(self):
+        ed = self.open("BAD\n")
+        self.until(ed, ed.problems)
+        typed(ed, "x")
+        self.until(ed, lambda: not ed.problems())
+        typed(ed, "u")
+        self.until(ed, ed.problems)
+
+    def test_what_a_name_is(self):
+        ed = self.open("\U0001d4b3 BAD\n")
+        self.until(ed, ed.problems)
+        typed(ed, "wK")
+        self.until(ed, lambda: ed.popup)
+        self.assertEqual([x for _, x in ed.popup], ["BAD is wrong", "more of it", "", "word at 3", "bold code"])
+        self.assertTrue(any("word at 3" in plain(row) for row in ed.render()[0]))
+        typed(ed, "l")
+        self.assertIsNone(ed.popup)
+
+    def test_an_answer_that_comes_after_you_went_on_does_nothing(self):
+        ed = self.open("one two\n")
+        self.until(ed, lambda: ed.code.server.ready)
+        typed(ed, "Kl")
+        self.until(ed, lambda: not ed.code.busy)
+        self.assertIsNone(ed.popup)
+
+    def test_to_the_definition_and_back(self):
+        ed = self.open("one\ntwo\n")
+        self.until(ed, lambda: ed.code.server.ready)
+        typed(ed, "jgd")
+        self.until(ed, lambda: ed.path.endswith("other.zz"))
+        self.assertEqual((ed.r, ed.c), (1, 2))
+        ed.code.tick(ed)
+        self.assertEqual(len(ed.code.servers), 1)
+        typed(ed, "<ctrl-o>")
+        self.assertEqual((os.path.basename(ed.path), ed.r), ("a.zz", 1))
+        typed(ed, "<ctrl-o>")
+        self.assertIn("nowhere", ed.msg[0])
+
+    def test_unsaved_work_is_not_left_for_it(self):
+        ed = self.open("one\n")
+        self.until(ed, lambda: ed.code.server.ready)
+        typed(ed, "xgd")
+        self.until(ed, lambda: not ed.code.busy)
+        self.assertTrue(ed.path.endswith("a.zz"))
+        self.assertIn("not saved", ed.msg[0])
+        self.assertEqual(ed.jumps, [])
+
+    def menu(self, keys):
+        ed = self.open("one\n")
+        self.until(ed, lambda: ed.code.server.ready)
+        typed(ed, keys)
+        self.until(ed, lambda: ed.menu)
+        return ed
+
+    def test_suggestions_narrow_as_you_type(self):
+        ed = self.menu("oap")
+        self.assertEqual([i[0] for i in ed.menu["shown"]], ["apple", "apply", "Apricot"])
+        self.assertTrue(any("apply" in plain(row) for row in ed.render()[0]))
+        typed(ed, "pl")
+        self.assertEqual([i[0] for i in ed.menu["shown"]], ["apple", "apply"])
+        typed(ed, "z")
+        self.assertIsNone(ed.menu)
+
+    def test_tab_picks_and_enter_takes(self):
+        ed = self.menu("oap")
+        typed(ed, "<tab><tab>")
+        self.assertEqual(ed.lines[1], "apply")
+        typed(ed, "<shift-tab><enter>")
+        self.assertEqual((ed.lines[1], ed.menu), ("apple", None))
+        typed(ed, "<enter>x<esc>")
+        self.assertEqual(ed.lines[:3], ["one", "apple", "x"])
+
+    def test_enter_with_nothing_picked_is_a_new_line(self):
+        ed = self.menu("oap")
+        typed(ed, "<enter>")
+        self.assertEqual(ed.lines[:3], ["one", "ap", ""])
+
+    def test_the_dot_writes_the_word_again(self):
+        ed = self.menu("oap")
+        typed(ed, "<tab><tab><enter>!<esc>.")
+        self.assertEqual(ed.lines[:3], ["one", "apply!", "apply!"])
+        typed(ed, "uu")
+        self.assertEqual(ed.lines, ["one"])
+
+    def test_a_server_that_stops_is_said_once_and_ve_goes_on(self):
+        ed = self.open("crash\n")
+        self.until(ed, lambda: ed.msg[0])
+        self.assertIn("stopped", ed.msg[0])
+        typed(ed, "x")
+        ed.code.tick(ed)
+        self.assertEqual((ed.lines[0], ed.msg[0]), ("rash", ""))
+        typed(ed, "K")
+        self.assertIn("stopped", ed.msg[0])
+
+    def test_off(self):
+        ed = self.open("BAD\n")
+        self.until(ed, ed.problems)
+        typed(ed, ":set nolsp<enter>")
+        ed.code.tick(ed)
+        self.assertIsNone(ed.code.server)
+        typed(ed, "gd")
+        self.assertIn("none here", ed.msg[0])
+
+    def test_it_ends_with_ve(self):
+        ed = self.open("one\n")
+        self.until(ed, lambda: ed.code.server.ready)
+        proc = ed.code.server.proc
+        ed.code.stop()
+        self.assertIsNotNone(proc.wait(2))
+
+
+class ServerPieces(unittest.TestCase):
+    def test_a_file_and_its_uri(self):
+        for path in ((r"D:\a b\é#1.py", "D:\\x.py") if ve.WINDOWS else ("/a b/é#1.py", "/x.py")):
+            uri = ve.path_uri(path)
+            self.assertTrue(uri.startswith("file:///"), uri)
+            self.assertNotIn(" ", uri)
+            self.assertEqual(ve.uri_path(uri), path)
+        if ve.WINDOWS:
+            self.assertEqual(ve.uri_path("file:///d%3A/x.py"), "D:\\x.py")
+        self.assertIsNone(ve.uri_path("untitled:1"))
+
+    def test_columns_as_servers_count(self):
+        line = "a\U0001d4b3b"
+        self.assertEqual([ve.to16(line, c) for c in range(4)], [0, 1, 3, 4])
+        self.assertEqual([ve.from16(line, n) for n in (0, 1, 3, 4, 99)], [0, 1, 2, 3, 3])
+
+    def test_a_server_comes_from_path_and_never_from_the_folder_you_are_in(self):
+        here, there = tempfile.mkdtemp(dir=TMP), tempfile.mkdtemp(dir=TMP)
+        name = "srv.cmd" if ve.WINDOWS else "srv"
+        for folder in (here, there):
+            with open(os.path.join(folder, name), "w") as f:
+                f.write("x")
+            os.chmod(os.path.join(folder, name), 0o755)
+        before = os.getcwd()
+        os.chdir(here)
+        try:
+            with mock.patch.dict(os.environ, {"PATH": os.pathsep.join(["", "."])}):
+                self.assertIsNone(ve.on_path("srv"))
+            with mock.patch.dict(os.environ, {"PATH": there}):
+                self.assertEqual(ve.on_path("srv"), os.path.join(there, name))
+                self.assertIsNone(ve.on_path(os.path.join(".", "srv")))
+        finally:
+            os.chdir(before)
+
+    def test_no_server_says_what_to_install(self):
+        ed = ve.Editor(os.path.join(TMP, "none.py"))
+        with mock.patch.object(ve, "on_path", lambda name: None):
+            self.assertIn("npm install -g pyright", ve.Code().choose(ed)[1])
+        ed.path = None
+        self.assertIsNone(ve.Code().choose(ed)[0])
+
+    def test_a_drawn_row_with_a_box_over_it(self):
+        row = ve.sgr("31") + "abcdef" + ve.OFF
+        self.assertEqual(plain(ve.splice(row, 2, "XY", 2)), "abXYef")
+        self.assertEqual(plain(ve.splice(row, 8, "XY", 2)), "abcdef  XY")
+        self.assertEqual(plain(ve.splice(row, 5, "XY", 2)), "abcdeXY")
+        self.assertIn(ve.sgr("31") + "ef", ve.splice(row, 2, "XY", 2))
+
+
 class Settings(unittest.TestCase):
     def setUp(self):
         self.file = ve.settings_file()
@@ -990,8 +1198,8 @@ class Settings(unittest.TestCase):
         self.assertGreater(len(options), 5)
         for line in options:
             self.assertTrue(editor("a").set_option(line.split()[1]), line)
-        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run "))))
-        self.assertEqual(ve.read_extensions(), ({"php": "c"}, {"php": "php"}, ""))
+        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run ", "# lsp "))))
+        self.assertEqual(ve.read_extensions(), ({"php": "c"}, {"php": "php"}, "", {"php": "intelephense --stdio"}))
 
     def test_an_extension_gets_a_language(self):
         path = os.path.join(TMP, "a.PHP")
@@ -1010,6 +1218,19 @@ class Settings(unittest.TestCase):
             self.assertEqual(ve.runner("/x/a.py")[0], ["/bin/python3.12", "/x/a.py"])
             self.assertIn("gone", ve.runner("/x/a.x")[1])
             self.assertIn("run rb = COMMAND", ve.runner("/x/a.rb")[1])
+
+    def test_an_extension_gets_a_server(self):
+        self.keep("lsp php = mine --stdio\nlsp py = off\nnolsp\n")
+        ed = ve.Editor(os.path.join(TMP, "a.php"))
+        with mock.patch.object(ve, "on_path", lambda name: "/bin/" + name):
+            self.assertEqual(ve.Code().choose(ed), (["/bin/mine", "--stdio"], "mine"))
+            self.assertIn("turn it off", ve.Code().choose(ve.Editor(os.path.join(TMP, "a.py")))[1])
+        ed.msg = ("", "")
+        ed.load_settings()
+        self.assertEqual((ed.use_lsp, ed.msg[0]), (False, ""))
+        self.keep("lsp\n")
+        ed.load_settings()
+        self.assertEqual((ed.use_lsp, ed.msg[0]), (True, ""))
 
     def test_an_extension_line_that_is_wrong_is_named(self):
         for line, said in (("ext php = klingon", "no language klingon"), ("ext php", "ext php = c"), ("run php =", "run php = php")):

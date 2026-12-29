@@ -58,6 +58,28 @@ ve script.py:120    open it at line 120
 - `:!git diff %` runs any command. `%` is the file you are in. On Windows the command is PowerShell's.
 - Both run in the file's folder, with the whole terminal. `ctrl-c` stops the program, not ve. Any key brings the text back.
 
+## Language servers
+
+ve uses the same language servers as Neovim and VS Code. Install one, and it starts by itself with the next file you open:
+
+| For | Install |
+| --- | --- |
+| Python | `npm install -g pyright` |
+| JavaScript, TypeScript | `npm install -g typescript` (7 or newer), or typescript-language-server with an older one |
+| Another language | `lsp php = intelephense --stdio` in `:settings` |
+
+| Key | What it does |
+| --- | --- |
+| `]d` `[d` | the next problem, the one before |
+| `K` | the problems on this line, and what the name under the cursor is |
+| `gd` | to where it is defined; `ctrl-o` goes back |
+| `tab` | while writing: pick a suggestion; `enter` takes it, `ctrl-n` asks for them |
+| `:lsp` | which server helps here, or why none |
+
+- A server runs beside ve while the file is open and can take a few hundred MB of memory. `nolsp` in `:settings` turns them off, `lsp py = off` for one extension.
+- ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (TypeScript of the project's own `node_modules`, say), as it does in other editors.
+- Taking a suggestion writes the word only; it adds no imports.
+
 ## Settings
 
 `:settings` opens your settings: take the `#` off a line, then `:w`. They hold for every file.

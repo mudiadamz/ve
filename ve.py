@@ -51,6 +51,13 @@ shell, Java, Go, Rust with cargo): it has the whole terminal, and any key
 after it brings the text back. :!command runs any command so, % in it the
 file's name. Both run in the file's folder.
 
+With a language server on PATH (pyright for Python,
+typescript-language-server for JavaScript and TypeScript) ve marks problems
+in the text, ]d and [d go from one to the next, K explains the name under
+the cursor, gd goes to where it is defined and ctrl-o back, and suggestions
+show as you type: tab picks one, enter takes it. "lsp php = COMMAND" in the
+settings names another one; "nolsp" there turns them off.
+
 Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
 a line: :settings opens it. There you also say what ve does with an
 extension it does not know: "ext php = c" colours .php files as C, and
@@ -61,6 +68,7 @@ extension it does not know: "ext php = c" colours .php files as C, and
 import itertools
 import json
 import os
+import queue
 import re
 import shlex
 import shutil
@@ -73,8 +81,9 @@ import threading
 import time
 import traceback
 import unicodedata
+import urllib.parse
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 E = "\033"
@@ -91,6 +100,7 @@ FG = {
     "pre": "38;5;176", "head": "1;38;5;111", "bold": "1", "em": "3", "code": "38;5;180",
     "link": "4;38;5;111", "quote": "3;38;5;246", "add": "38;5;150", "del": "38;5;210",
     "tag": "38;5;176", "attr": "38;5;180",
+    "error": "38;5;210", "warn": "38;5;222", "info": "38;5;110",
     "guide": "38;5;237", "trail": "38;5;131", "ctrl": "38;5;203", "more": "38;5;242",
 }
 BG = {"line": "48;5;235", "sel": "48;5;60", "match": "48;5;58", "cur": "48;5;136;38;5;234",
@@ -105,6 +115,7 @@ UI = {
     "VISUAL": "1;38;5;234;48;5;176", "V-LINE": "1;38;5;234;48;5;176",
     "COMMAND": "1;38;5;234;48;5;222", "SEARCH": "1;38;5;234;48;5;222",
     "LEAVE?": "1;38;5;234;48;5;210", "KEYS": "1;38;5;234;48;5;111",
+    "PICKED": "1;38;5;255;48;5;60",
 }
 if NO_COLOR:
     _keep = {"bold": "1", "em": "3", "link": "4", "head": "1", "com": "3"}
@@ -175,6 +186,31 @@ def clip(row, width):
             break
         out.append(tok)
         n += w
+    return "".join(out) + OFF
+
+
+def splice(row, col, piece, width):
+    """piece (width cells) put over a drawn row at column col."""
+    out, used, style, after = [], 0, "", False
+    for tok in SGR_TOKEN.findall(row):
+        if tok[0] == E:
+            style = tok
+            if used < col or after:
+                out.append(tok)
+            continue
+        w = sum(width_of(ch) for ch in tok)
+        if used + w <= col:
+            out.append(tok)
+        elif used >= col + width:
+            if not after:
+                out.append(" " * (col - min(col, used)) + OFF + piece + style)
+                after = True
+            out.append(tok)
+        elif used < col:
+            out.append(" " * (col - used))          # (a wide character cut in two)
+        used += w
+    if not after:
+        out.append(OFF + " " * max(0, col - used) + piece)
     return "".join(out) + OFF
 
 
@@ -679,6 +715,7 @@ MOTIONS = {"h", "j", "k", "l", "left", "right", "up", "down", "w", "b", "e", "W"
 CHAR_MOTIONS = {"f", "F", "t", "T"}
 COMMANDS = {"x", "X", "s", "S", "D", "C", "Y", "p", "P", "u", "ctrl-r", "i", "a", "I", "A", "o", "O", "J",
             "~", ".", "v", "V", "*", "#", ":", "/", "?", "ctrl-d", "ctrl-u", "ctrl-f", "ctrl-b", "pgup",
+            "K", "gd", "]d", "[d", "ctrl-o",
             "pgdn", "ctrl-e", "ctrl-y", "ctrl-s", "esc", "delete", "insert", "ctrl-c", "ctrl-g", "ctrl-l",
             "f1", "zz", "zt", "zb", "z.", "ZZ", "ZQ", "gv", "gJ", "ctrl-q"}
 CHAR_COMMANDS = {"r"}
@@ -716,11 +753,11 @@ def parse(keys, visual=False):
         return keys[i] if is_char(keys[i]) else BAD
 
     def word_at(i):
-        """The key at i, with the g, z or Z before it: (key, next i), None to wait."""
+        """The key at i, with the g, z, Z, ] or [ before it: (key, next i), None to wait."""
         if i >= n:
             return None
         k = keys[i]
-        if k in ("g", "z", "Z"):
+        if k in ("g", "z", "Z", "]", "["):
             if i + 1 >= n:
                 return None
             nxt = keys[i + 1]
@@ -789,7 +826,8 @@ NEXT = {
            ("}", "to the end of the paragraph")],
     "g": [("gg", "the top"), ("ge", "back to the end of a word"), ("gu", "lowercase …"),
           ("gU", "uppercase …"), ("g~", "swap the case …"), ("gv", "select the last selection again"),
-          ("gJ", "join lines without a space")],
+          ("gJ", "join lines without a space"), ("gd", "where this is defined (ctrl-o: back)")],
+    "]": [("]d", "the next problem")], "[": [("[d", "the problem before")],
     "z": [("zz", "this line to the middle"), ("zt", "this line to the top"), ("zb", "this line to the bottom")],
     "Z": [("ZZ", "save and leave"), ("ZQ", "leave without saving")],
     "obj": [("w", "a word"), ("W", "a WORD (up to spaces)"), ("\" ' `", "quotes"), ("( ) b", "round brackets"),
@@ -815,12 +853,14 @@ EX_HELP = [
     ("%s", "%s/this/that/g", "replace in the whole file"), ("set", "set wrap · nowrap · nu · rnu · ts=4 · mouse",
                                                              "a setting"),
     ("settings", "settings", "the settings kept for every file"),
+    ("lsp", "lsp", "the language server of this file, and how it is"),
     ("noh", "noh", "stop lighting what was searched"), ("sort", "sort", "sort the lines (or the selected ones)"),
     ("d", "d", "delete the line (or the selected ones)"), ("help", "help", "every key"),
     ("NUMBER", "12", "go to line 12 ($ the last)"),
 ]
 SETTINGS = ("wrap", "nowrap", "number", "nonumber", "nu", "nonu", "relativenumber", "norelativenumber", "rnu",
-            "nornu", "mouse", "nomouse", "list", "nolist", "ts=", "tabstop=", "sw=", "shiftwidth=")
+            "nornu", "mouse", "nomouse", "list", "nolist", "ts=", "tabstop=", "sw=", "shiftwidth=",
+            "lsp", "nolsp")
 
 # Every key, for ? (grouped; a key's group name once, over its keys).
 KEYS = [
@@ -866,6 +906,11 @@ KEYS = [
     ("Searching", "n N", "the next match, the one before"),
     ("Searching", "* #", "the word under the cursor, onward or back"),
     ("Searching", "esc", "stop lighting the matches"),
+    ("Code", "]d [d", "to the next problem, the one before (a language server finds them)"),
+    ("Code", "K", "the problems on this line, and what the name under the cursor is"),
+    ("Code", "gd  ctrl-o", "to where it is defined, and back"),
+    ("Code", "tab shift-tab", "while writing: pick a suggestion; enter takes it (ctrl-n asks for them)"),
+    ("Code", ":lsp", "which language server helps here, or why none"),
     ("Files", "ctrl-s  :w", "save (:w name: save as)"),
     ("Files", ":q  :wq  :x", "leave, save and leave, save if changed and leave (ZZ too)"),
     ("Files", ":q!  ZQ", "leave, throwing away changes"),
@@ -942,6 +987,7 @@ SETTINGS_START = """\
 # nonu      no line numbers
 # nolist    spaces at a line's end not shown as dots
 # nomouse   the mouse left to the terminal
+# nolsp     no language servers (problems, K, gd, suggestions)
 # ts=8      how wide a tab is (4 when not set)
 # sw=2      spaces for one indentation, in a file that has none yet
 #
@@ -949,6 +995,8 @@ SETTINGS_START = """\
 # (the file goes on the end, or where a % stands).
 # ext php = c
 # run php = php
+# Its language server, from PATH ("off" for none).
+# lsp php = intelephense --stdio
 """
 
 
@@ -960,7 +1008,7 @@ def settings_file():
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.txt")
 
 
-EXT_LINE = re.compile(r"(ext|run)\b(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
+EXT_LINE = re.compile(r"(ext|run|lsp)\b(?!-)(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
 
 
 def settings_lines():
@@ -975,28 +1023,31 @@ def settings_lines():
 def read_settings():
     """The settings kept for every file: ["wrap", "ts=2"]. A "set" before
     one, as in a .vimrc, is fine."""
-    words = " ".join(line for line in settings_lines() if not EXT_LINE.match(line)).split()
+    words = " ".join(line for line in settings_lines() if line == "lsp" or not EXT_LINE.match(line)).split()
     return [w for w in words if w != "set"]
 
 
 def read_extensions():
     """What the settings say of extensions: ({"php": "c"} their language,
-    {"php": "php -f"} what runs them, what is wrong with a line or "")."""
-    langs, runs, wrong = {}, {}, ""
+    {"php": "php -f"} what runs them, what is wrong with a line or "",
+    {"php": "intelephense --stdio"} their server)."""
+    langs, runs, wrong, servers = {}, {}, "", {}
     for line in settings_lines():
         m = EXT_LINE.match(line)
-        if not m:
+        if not m or line == "lsp":                  # (lsp alone: the setting, on)
             continue
         kind, ext, value = m.groups()
         if not ext:
-            wrong = "%s: write it as %s" % (line, "ext php = c" if kind == "ext" else "run php = php")
+            wrong = "%s: write it as %s" % (line, {"ext": "ext php = c", "run": "run php = php"}.get(kind, "lsp php = COMMAND"))
         elif kind == "run":
             runs[ext.lower()] = value
+        elif kind == "lsp":
+            servers[ext.lower()] = value
         elif value.lower() in LANGS:
             langs[ext.lower()] = value.lower()
         else:
             wrong = "%s: no language %s (there are %s)" % (line, value, " ".join(sorted(LANGS)))
-    return langs, runs, wrong
+    return langs, runs, wrong, servers
 
 
 def ext_of(path):
@@ -1175,6 +1226,483 @@ def shell_command(words):
     return [os.environ.get("SHELL") or "/bin/sh", "-c", words]
 
 
+# ---------------------------------------------------- language servers ---
+#
+# The programs that know a language (pyright, typescript-language-server):
+# the ones Neovim and VS Code use, spoken to in the same protocol (LSP) over
+# their stdin and stdout. All of the talking is on threads of its own; the
+# editor looks at what came in between two keys, and never waits for it.
+
+SERVERS = {
+    "python": (["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]),
+    "javascript": (["typescript-language-server", "--stdio"], ["tsc", "--lsp", "--stdio"]),
+}
+SERVER_INSTALL = {"python": "npm install -g pyright", "javascript": "npm install -g typescript"}
+# What a server asks of its settings. No imports added by a suggestion:
+# taking one here writes its word and nothing else.
+SERVER_SETTINGS = {"python": {"analysis": {"autoImportCompletions": False, "diagnosticMode": "openFilesOnly"}}}
+LANGUAGE_IDS = {"py": "python", "pyi": "python", "pyw": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript",
+                "jsx": "javascriptreact", "ts": "typescript", "tsx": "typescriptreact", "sh": "shellscript",
+                "bash": "shellscript", "rs": "rust", "rb": "ruby", "cs": "csharp", "kt": "kotlin", "h": "c", "cc": "cpp",
+                "cxx": "cpp", "hpp": "cpp", "yml": "yaml", "md": "markdown", "ps1": "powershell"}
+ROOT_MARKS = (".git", "pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements.txt", "package.json",
+              "tsconfig.json", "jsconfig.json", "Cargo.toml", "go.mod", "composer.json", "pom.xml", "build.gradle")
+SERVER_LINES = 20000                # a longer file is not given to a server
+ITEM_KINDS = {2: "method", 3: "function", 4: "method", 5: "field", 6: "variable", 7: "class", 8: "interface", 9: "module",
+              10: "property", 12: "value", 13: "enum", 14: "keyword", 20: "value", 21: "constant", 22: "struct", 25: "type"}
+
+
+def on_path(name):
+    """A program from the folders of PATH, or None. Not shutil.which: on
+    Windows that looks in the folder you are in first, and a server starts
+    by itself when a file is opened - it must not come from a download."""
+    if os.path.isabs(name):
+        return name if os.path.isfile(name) else None
+    if os.path.dirname(name):
+        return None
+    exts = [""] if not WINDOWS or os.path.splitext(name)[1].lower() in (".exe", ".cmd", ".bat") else [".exe", ".cmd", ".bat"]
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):
+            continue
+        for ext in exts:
+            path = os.path.join(folder, name + ext)
+            if os.path.isfile(path) and os.access(path, os.X_OK):
+                return path
+    return None
+
+
+def server_command(words):
+    """The words made runnable, or None when it is not here. npm's .cmd files
+    only start node on a script: that is started itself, as cmd in between
+    would rename the terminal and outlive a server that is stopped."""
+    found = on_path(words[0])
+    if not found:
+        return None
+    if found.lower().endswith((".cmd", ".bat")):
+        try:
+            with open(found, encoding="utf-8", errors="replace") as f:
+                m = re.search(r'"%_prog%"\s+"%dp0%\\([^"%]+)"', f.read(8192))
+        except OSError:
+            m = None
+        node = on_path("node")
+        script = os.path.normpath(os.path.join(os.path.dirname(found), m.group(1))) if m else ""
+        if node and os.path.isfile(script):
+            return [node, script] + words[1:]
+    return [found] + words[1:]
+
+
+def find_tsserver(path):
+    """TypeScript's tsserver.js, which typescript-language-server runs: the
+    project's, the one installed for everything, or Neovim's (Mason's).
+    TypeScript 7 has none: it is a server itself (tsc --lsp)."""
+    inside = os.path.join("node_modules", "typescript", "lib", "tsserver.js")
+    places, folder = [], os.path.dirname(path)
+    while folder not in places:
+        places.append(folder)
+        folder = os.path.dirname(folder)
+    tool = on_path("typescript-language-server")
+    if tool:
+        tool = os.path.realpath(tool)
+        places += [os.path.dirname(tool), os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(tool))))]
+    data = os.environ.get("LOCALAPPDATA") if WINDOWS else os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    if data:
+        places.append(os.path.join(data, "nvim-data" if WINDOWS else "nvim", "mason", "packages", "typescript-language-server"))
+    return next((p for p in (os.path.join(x, inside) for x in places) if os.path.isfile(p)), None)
+
+
+def path_uri(path):
+    path = path.replace("\\", "/") if WINDOWS else path
+    quoted_ = urllib.parse.quote(path, safe="/:" if WINDOWS else "/", errors="surrogateescape")
+    if path.startswith("//"):
+        return "file:" + quoted_
+    return "file://" + ("" if quoted_.startswith("/") else "/") + quoted_
+
+
+def uri_path(uri):
+    """The file a server means, or None when it is not one."""
+    if not isinstance(uri, str) or not uri.startswith("file://"):
+        return None
+    host, _, rest = uri[7:].partition("/")
+    path = "/" + urllib.parse.unquote(rest, errors="surrogateescape")
+    if WINDOWS:
+        path = "//" + host + path if host and host != "localhost" else path[1:] if re.match(r"/[A-Za-z]:", path) else path
+        path = path[:1].upper() + path[1:] if path[1:2] == ":" else path        # (some write d: small)
+    return os.path.normpath(path)
+
+
+def same_name(path):
+    return os.path.normcase(os.path.abspath(path)) if path else None
+
+
+def to16(line, c):
+    """Column c as servers count: a character outside the first 65536 is two."""
+    return c + sum(1 for ch in line[:c] if ord(ch) > 0xFFFF)
+
+
+def from16(line, n):
+    for c, ch in enumerate(line):
+        if n <= 0:
+            return c
+        n -= 2 if ord(ch) > 0xFFFF else 1
+    return len(line)
+
+
+def root_of(path):
+    """The project a file is in: the nearest folder over it that looks like
+    one, or None (then the server is told of this file alone)."""
+    folder = os.path.dirname(path)
+    while True:
+        if any(os.path.exists(os.path.join(folder, mark)) for mark in ROOT_MARKS):
+            return folder
+        up = os.path.dirname(folder)
+        if up == folder:
+            return None
+        folder = up
+
+
+def plain_words(contents):
+    """A server's explanation as lines of text, its Markdown marks gone."""
+    parts = contents if isinstance(contents, list) else [contents]
+    text = "\n\n".join(p if isinstance(p, str) else str(p.get("value") or "") for p in parts if isinstance(p, (str, dict)))
+    out, code = [], False
+    for line in text.replace("\r", "").split("\n"):
+        if line.strip().startswith("```"):
+            code = not code
+            continue
+        if not code:
+            if re.fullmatch(r"\s*([-*_])\1{2,}\s*", line):
+                line = ""
+            line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
+            line = re.sub(r"\*\*([^*]+)\*\*|`([^`]+)`", lambda m: m.group(1) or m.group(2), line)
+            line = re.sub(r"\\([\\`*_{}\[\]()#+.!<>-])", r"\1", line).replace("&nbsp;", " ")
+        line = "".join(ch for ch in line.expandtabs(4) if ch.isprintable()).rstrip()
+        if line or (out and out[-1]):
+            out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return out
+
+
+class Server:
+    """One server running, for one project."""
+
+    def __init__(self, cmd, root, name, options=None):
+        self.cmd, self.root, self.name = cmd, root, name
+        self.proc, self.gone, self.ready, self.can = None, "", False, {}
+        self.inbox, self.outbox = queue.Queue(), queue.Queue()
+        self.ids, self.waiting, self.held = itertools.count(1), {}, []
+        threading.Thread(target=self.work, daemon=True).start()
+        uri = path_uri(root) if root else None
+        self.send_request("initialize", {
+            "processId": os.getpid(), "rootUri": uri, "rootPath": root, "clientInfo": {"name": "ve", "version": VERSION},
+            "workspaceFolders": [{"uri": uri, "name": os.path.basename(root) or root}] if root else None,
+            "initializationOptions": options or {},
+            "capabilities": {
+                "general": {"positionEncodings": ["utf-16"]},
+                "workspace": {"configuration": True, "workspaceFolders": True},
+                "textDocument": {
+                    "synchronization": {"didSave": True}, "publishDiagnostics": {"relatedInformation": False},
+                    "hover": {"contentFormat": ["plaintext", "markdown"]}, "definition": {"linkSupport": True},
+                    "completion": {"contextSupport": True, "completionItem": {"snippetSupport": False}}}}}, self.started)
+
+    # on its own threads: starting it, writing to it, reading from it
+
+    def work(self):
+        try:
+            how = {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {"start_new_session": True}
+            self.proc = subprocess.Popen(self.cmd, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                         stderr=subprocess.DEVNULL, **how)
+        except (OSError, ValueError) as exc:
+            self.inbox.put({"ve": "could not start: %s" % (getattr(exc, "strerror", None) or exc)})
+            return
+        threading.Thread(target=self.read, daemon=True).start()
+        while True:
+            message = self.outbox.get()
+            try:
+                if message is None:
+                    self.proc.stdin.close()
+                    return
+                data = json.dumps(message).encode("ascii")
+                self.proc.stdin.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+                self.proc.stdin.flush()
+            except (OSError, ValueError):
+                return                              # (it stopped: read() says so)
+
+    def read(self):
+        out = self.proc.stdout
+        try:
+            while True:
+                size = None
+                while True:
+                    line = out.readline()
+                    if not line:
+                        raise EOFError
+                    if not line.strip():
+                        if size is None:
+                            continue
+                        break
+                    name, _, value = line.partition(b":")
+                    if name.strip().lower() == b"content-length":
+                        size = int(value)
+                data = out.read(size)
+                if len(data) < size:
+                    raise EOFError
+                self.inbox.put(json.loads(data.decode("utf-8", "replace")))
+        except (OSError, ValueError, EOFError):
+            self.inbox.put({"ve": "stopped"})
+        finally:
+            out.close()
+
+    # on the editor's
+
+    def send_request(self, method, params, then):
+        """then(result, what is wrong or "") when the answer comes."""
+        n = next(self.ids)
+        self.waiting[n] = then
+        self.outbox.put({"jsonrpc": "2.0", "id": n, "method": method, "params": params})
+
+    def request(self, method, params, then):
+        if self.ready:
+            self.send_request(method, params, then)
+        else:
+            self.held.append(lambda: self.send_request(method, params, then))
+
+    def notify(self, method, params):
+        send = lambda: self.outbox.put({"jsonrpc": "2.0", "method": method, "params": params})     # noqa: E731
+        if self.ready:
+            send()
+        else:
+            self.held.append(send)
+
+    def started(self, result, wrong):
+        if wrong:
+            self.gone = wrong
+            return
+        self.can = (result or {}).get("capabilities") or {}
+        self.outbox.put({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        self.outbox.put({"jsonrpc": "2.0", "method": "workspace/didChangeConfiguration", "params": {"settings": SERVER_SETTINGS}})
+        self.ready = True
+        held, self.held = self.held, []
+        for send in held:
+            send()
+
+    def poll(self, notified):
+        """What came in since the last look; notified(method, params) gets
+        what the server says by itself."""
+        while True:
+            try:
+                m = self.inbox.get_nowait()
+            except queue.Empty:
+                return
+            if not isinstance(m, dict):
+                continue
+            if "ve" in m:
+                self.gone = self.gone or m["ve"]
+                waiting, self.waiting = self.waiting, {}
+                for then in waiting.values():
+                    then(None, self.gone)
+            elif "method" in m and "id" in m:
+                self.asked(m)
+            elif "method" in m:
+                notified(m["method"], m.get("params") or {})
+            else:
+                then = self.waiting.pop(m.get("id"), None)
+                if then:
+                    wrong = m.get("error")
+                    then(m.get("result"), str(wrong.get("message") or "it failed").split("\n")[0] if isinstance(wrong, dict) else "")
+
+    def asked(self, m):
+        """A question of the server's. It never changes a file: what would is refused."""
+        method, params = m["method"], m.get("params") or {}
+        answer = {"jsonrpc": "2.0", "id": m["id"]}
+        if method == "workspace/configuration":
+            answer["result"] = [self.setting(item.get("section")) for item in params.get("items") or []]
+        elif method == "workspace/workspaceFolders":
+            answer["result"] = [{"uri": path_uri(self.root), "name": os.path.basename(self.root)}] if self.root else None
+        elif method in ("client/registerCapability", "client/unregisterCapability", "window/workDoneProgress/create",
+                        "window/showMessageRequest"):
+            answer["result"] = None
+        else:
+            answer["error"] = {"code": -32601, "message": "ve does not do " + method}
+        self.outbox.put(answer)
+
+    @staticmethod
+    def setting(section):
+        got = SERVER_SETTINGS
+        for part in (section or "").split(".") if section else ():
+            got = got.get(part) if isinstance(got, dict) else None
+        return got
+
+    def stop(self):
+        if not self.gone:
+            self.send_request("shutdown", None, lambda *_: None)
+            self.outbox.put({"jsonrpc": "2.0", "method": "exit"})
+        self.outbox.put(None)
+
+    def wait(self, seconds):
+        """Ended by itself in this time, or made to."""
+        if self.proc:
+            try:
+                self.proc.wait(max(0.01, seconds))
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+
+class Code:
+    """The servers of the files open in this ve, and what they said."""
+
+    def __init__(self):
+        self.servers = {}               # (command, project) -> Server
+        self.problems = {}              # file -> [(row, col, row, col, how bad 1-3, what)]
+        self.at = None                  # what the file open now was like when last looked at
+        self.server, self.why = None, ""
+        self.uri, self.sent, self.version, self.saved = "", None, 0, None
+        self.told, self.pulled = set(), None
+        self.stay = None                # (command, project) for the next file: the one gd left from
+
+    def choose(self, ed):
+        """(the command of this file's server, its name) or (None, why there is none)."""
+        if not ed.use_lsp:
+            return None, "language servers are off here: :set lsp"
+        if not ed.path:
+            return None, "no name yet: :w NAME, then its language server starts"
+        if len(ed.lines) > SERVER_LINES:
+            return None, "over %d lines: too long for a language server" % SERVER_LINES
+        ext = ext_of(ed.path)
+        own = read_extensions()[3].get(ext)
+        if own == "off":
+            return None, "your settings turn it off for .%s files" % ext
+        if own:
+            try:
+                words = unquoted(shlex.split(own, posix=not WINDOWS))
+            except ValueError:
+                return None, "your settings: a quote is not closed: %s" % own
+            cmd = server_command(words)
+            return (cmd, tool_name(words[0])) if cmd else (None, "your settings name %s, which is not on PATH" % words[0])
+        for words in SERVERS.get(ed.lang.name, ()):
+            if words[0] == "typescript-language-server" and not find_tsserver(ed.path):
+                continue
+            cmd = server_command(words)
+            if cmd:
+                return cmd, words[0].replace("-langserver", "")
+        if ed.lang.name in SERVERS:
+            return None, "no language server for it here: " + SERVER_INSTALL[ed.lang.name]
+        return None, "no language server for .%s files: put  lsp %s = COMMAND  in :settings" % (ext, ext) if ext else \
+            "no language server for this file"
+
+    def attach(self, ed):
+        """The file open now given to its server; the one before taken back."""
+        if self.server and not self.server.gone:
+            self.server.notify("textDocument/didClose", {"textDocument": {"uri": self.uri}})
+        self.server, self.sent = None, None
+        cmd, self.why = self.choose(ed)
+        if not cmd:
+            return
+        # A file gd went to (a library's, say) is asked about where it was
+        # found: no second server for the library's own folder.
+        root = self.stay[1] if self.stay and self.stay[0] == cmd else root_of(ed.path)
+        self.stay = None
+        key = (tuple(cmd), root)
+        if key not in self.servers or self.servers[key].gone:
+            options = {}
+            if self.why == "typescript-language-server":
+                options = {"preferences": {"includeCompletionsForModuleExports": False},
+                           "tsserver": {"fallbackPath": find_tsserver(ed.path)}}
+            self.servers[key] = Server(cmd, root, self.why, options)
+        self.server = self.servers[key]
+        self.uri, self.version, self.sent, self.saved = path_uri(ed.path), 1, ed.version, ed.saved_version
+        self.server.notify("textDocument/didOpen", {"textDocument": {
+            "uri": self.uri, "languageId": LANGUAGE_IDS.get(ext_of(ed.path), ext_of(ed.path) or ed.lang.name),
+            "version": 1, "text": self.text(ed)}})
+
+    @staticmethod
+    def text(ed):
+        text = "\n".join(ed.lines) + ("\n" if ed.final else "")
+        return text.encode("utf-8", "replace").decode("utf-8")      # (bytes that were not UTF-8: a ? each)
+
+    def sync(self, ed):
+        """The server's copy made the same as the text here."""
+        if self.server and self.sent != ed.version:
+            self.sent, self.version = ed.version, self.version + 1
+            self.server.notify("textDocument/didChange", {
+                "textDocument": {"uri": self.uri, "version": self.version}, "contentChanges": [{"text": self.text(ed)}]})
+
+    def tick(self, ed, now=None):
+        """A look between two keys: the file, its changes, what came in."""
+        at = (ed.path, ed.lang.name, ed.use_lsp)
+        if at != self.at:
+            self.at = at
+            self.attach(ed)
+        if self.server and (time.monotonic() if now is None else now) - ed.last_key_at > 0.15:
+            self.sync(ed)
+            if self.saved != ed.saved_version:
+                self.saved = ed.saved_version
+                self.server.notify("textDocument/didSave", {"textDocument": {"uri": self.uri}})
+        server = self.server
+        if server and server.ready and server.can.get("diagnosticProvider") and self.pulled != (self.uri, self.sent):
+            self.pulled, uri = (self.uri, self.sent), self.uri      # (one that says its problems only when asked)
+            server.request("textDocument/diagnostic", {"textDocument": {"uri": uri}}, lambda got, wrong: self.notified(
+                "textDocument/publishDiagnostics", {"uri": uri, "diagnostics": got.get("items")})
+                if isinstance(got, dict) and got.get("kind") == "full" else None)
+        for server in list(self.servers.values()):
+            server.poll(self.notified)
+            if server.gone and server is self.server:
+                self.server, self.why = None, "%s: %s" % (server.name, server.gone)
+                self.problems.pop(same_name(ed.path), None)
+                if server not in self.told:
+                    self.told.add(server)
+                    ed.say(self.why, "warn")
+
+    def notified(self, method, params):
+        if method != "textDocument/publishDiagnostics":
+            return
+        found = []
+        for d in params.get("diagnostics") or []:
+            try:
+                a, b, bad = d["range"]["start"], d["range"]["end"], d.get("severity") or 1
+                if bad <= 3:                        # (4: hints - unused names and the like)
+                    found.append((a["line"], a["character"], b["line"], b["character"], bad, str(d.get("message") or "")))
+            except (KeyError, TypeError):
+                continue
+        self.problems[same_name(uri_path(params.get("uri")))] = sorted(found)
+
+    @property
+    def busy(self):
+        return bool(self.server and self.server.waiting)
+
+    def ask(self, ed, method, more, then):
+        """A question about the place the cursor is at."""
+        self.sync(ed)
+        params = {"textDocument": {"uri": self.uri}, "position": {"line": ed.r, "character": to16(ed.lines[ed.r], ed.c)}}
+        params.update(more)
+        self.server.request(method, params, then)
+
+    def stop(self):
+        for server in self.servers.values():
+            server.stop()
+        end = time.monotonic() + 0.4
+        for server in self.servers.values():
+            server.wait(end - time.monotonic())
+        self.servers, self.server = {}, None
+
+
+def menu_item(item, line, start):
+    """A server's suggestion as (what it writes, its kind, its order, what
+    typing is held against), or None for one that cannot be used here."""
+    if not isinstance(item, dict) or not isinstance(item.get("label"), str):
+        return None
+    word, change = item.get("insertText") or item["label"], item.get("textEdit")
+    if isinstance(change, dict):
+        begin = (change.get("range") or change.get("insert") or {}).get("start") or {}
+        if from16(line, begin.get("character", -1)) == start and begin:
+            word = change.get("newText") or word
+    word = word.strip()
+    if not word or not word.isprintable() or item.get("insertTextFormat") == 2 or item.get("additionalTextEdits"):
+        return None                                 # (several lines, a form to fill in, a change elsewhere too)
+    return word, ITEM_KINDS.get(item.get("kind"), ""), str(item.get("sortText") or item["label"]), word
+
+
 def detect_indent(lines):
     """The file's indentation: a tab, or so many spaces (4 when it cannot tell)."""
     tabs = spaces = 0
@@ -1201,6 +1729,7 @@ def detect_indent(lines):
 
 
 VERSIONS = itertools.count(1)
+PROBLEM = {1: "error", 2: "warn", 3: "info"}
 
 
 # --------------------------------------------------------------- editor ---
@@ -1246,6 +1775,11 @@ class Editor:
         self.wrap = self.lang.name in PROSE
         self.number, self.relative, self.ts, self.list = True, False, 4, True
         self.mouse = True
+        self.use_lsp = True
+        self.code = None                # the language servers (Code), when run() gives them
+        self.jumps = []                 # where gd left from
+        self.menu, self.menu_asked = None, None         # what can be written here
+        self.popup = None               # what K said, till the next key
         self.indent = detect_indent(self.lines)
         self.hl_states, self.hl_valid = [None], 0
         self.quit = False
@@ -1274,6 +1808,246 @@ class Editor:
         if wrong:
             msg = ("your settings: " + wrong, "error")
         self.msg = msg
+
+    # ------------------------------------------- the language server's ---
+
+    def problems(self):
+        return self.code.problems.get(same_name(self.path), []) if self.code and self.path else []
+
+    def problems_by_row(self):
+        """{row: the worst problem that starts there}, and all of them."""
+        rows = {}
+        for p in self.problems():
+            if p[0] not in rows or p[4] < rows[p[0]][4]:
+                rows[p[0]] = p
+        return rows
+
+    def problem_text(self, p):
+        first = p[5].strip().split("\n")[0]            # (K shows it all)
+        return " ".join("".join(ch if ch.isprintable() else " " for ch in first).split())
+
+    def next_problem(self, way, count=1):
+        found = [p for p in self.problems() if p[0] < len(self.lines)]
+        if not found:
+            why = self.server_missing()
+            self.say(why or "no problems found", "warn" if why else "info")
+            return
+        spots = [(p[0], from16(self.lines[p[0]], p[1])) for p in found]
+        here = (self.r, self.c)
+        if way > 0:
+            i = next((i for i, s in enumerate(spots) if s > here), 0)
+        else:
+            i = next((i for i in range(len(spots) - 1, -1, -1) if spots[i] < here), len(spots) - 1)
+        i = (i + way * (count - 1)) % len(spots)
+        self.r, self.c = spots[i]
+        self.clamp()
+        self.set_want()
+        self.say("%d of %d · %s" % (i + 1, len(found), self.problem_text(found[i])), PROBLEM[found[i][4]])
+
+    def server_missing(self):
+        """Why no server helps with this file, or ""."""
+        if not self.code:
+            return "no language server here"
+        return "" if self.code.server else self.code.why or "no language server for this file"
+
+    def ask_server(self, method, able, then, more=None):
+        """A question about the cursor's place; then(answer), unless you went
+        on to something else before it came."""
+        why = self.server_missing()
+        if why:
+            self.say(why, "warn")
+            return
+        server = self.code.server
+        if server.ready and not server.can.get(able):
+            self.say("%s cannot do that" % server.name, "warn")
+            return
+        where = (self.path, self.r, self.c, self.version, self.mode)
+
+        def answer(got, wrong):
+            if where != (self.path, self.r, self.c, self.version, self.mode):
+                return
+            self.msg = ("", "")
+            if wrong:
+                self.say("%s: %s" % (server.name, wrong), "error")
+            else:
+                then(got)
+        self.say("asking %s ..." % server.name if server.ready else "%s is starting ..." % server.name)
+        self.code.ask(self, method, more or {}, answer)
+
+    def explain(self):
+        """K: the problems on this line and what the name under the cursor is."""
+        lines = []
+        for p in self.problems():
+            if p[0] == self.r:
+                lines += [(PROBLEM[p[4]], x) for x in plain_words(p[5].replace("`", "'")) if x]
+
+        def show(got):
+            words = plain_words(got.get("contents")) if isinstance(got, dict) else []
+            both = lines + ([("", "")] if lines and words else []) + [("", x) for x in words]
+            if both:
+                self.popup = both
+            else:
+                self.say("nothing known about this", "warn")
+        if lines and self.server_missing():
+            self.popup = lines
+            return
+        self.ask_server("textDocument/hover", "hoverProvider", show)
+
+    def go_definition(self):
+        def found(got):
+            got = [x for x in (got if isinstance(got, list) else [got]) if isinstance(x, dict)]
+            for place in got:
+                path = uri_path(place.get("targetUri") or place.get("uri"))
+                start = ((place.get("targetSelectionRange") or place.get("range")) or {}).get("start")
+                if path and isinstance(start, dict):
+                    break
+            else:
+                self.say("not found where this is defined", "warn")
+                return
+            back = (self.path, self.r, self.c)
+            if self.go_to(path, start.get("line", 0), start.get("character", 0), True):
+                if (self.path, self.r, self.c) == back:
+                    self.say("it is defined here")
+                    return
+                self.jumps.append(back)
+                self.say(("%s · " % self.display_name() if self.path != back[0] else "") + "ctrl-o goes back")
+        self.ask_server("textDocument/definition", "definitionProvider", found)
+
+    def go_to(self, path, r, c, counted16=False):
+        """The cursor to a place, in this file or another; False when it cannot."""
+        if same_name(path) != same_name(self.path):
+            if not os.path.isfile(path):
+                self.say("it is in %s, which is not a file here" % path, "warn")
+                return False
+            if self.code and self.code.server:
+                self.code.stay = (self.code.server.cmd, self.code.server.root)
+            self.edit(path, False)
+            if same_name(path) != same_name(self.path):
+                return False                        # (edit said why)
+        self.r = max(0, min(r, len(self.lines) - 1))
+        self.c = from16(self.lines[self.r], c) if counted16 else c
+        self.clamp()
+        self.set_want()
+        if not self.top <= self.r < self.top + self.text_rows() - 1:
+            self.top = max(0, self.r - self.text_rows() // 2)
+        self.keep_in_view()
+        return True
+
+    def go_back(self):
+        if not self.jumps:
+            self.say("nowhere to go back to: gd goes, ctrl-o comes back", "warn")
+            return
+        if self.go_to(*self.jumps[-1]):
+            self.jumps.pop()
+
+    # what can be written here, as you type
+
+    def word_start(self):
+        line, c = self.lines[self.r], self.c
+        while c > 0 and (line[c - 1].isalnum() or line[c - 1] in "_$"):
+            c -= 1
+        return c
+
+    def after_typing(self, k):
+        """A key was typed: the suggestions asked for, narrowed or put away."""
+        if self.mode != "insert" or not self.code or not self.code.server or self.replaying:
+            self.menu = None
+            return
+        server, start = self.code.server, self.word_start()
+        typed = self.lines[self.r][start:self.c]
+        calls = (server.can.get("completionProvider") or {}).get("triggerCharacters") or []
+        if k == "ctrl-n":
+            self.ask_menu(start, None)
+        elif is_char(k) and (k.isalnum() or k in "_$"):
+            m = self.menu
+            if m and (m["row"], m["start"]) == (self.r, start) and not m["part"]:
+                self.narrow_menu(typed)
+            elif len(typed) >= 2 and not typed[0].isdigit():
+                self.ask_menu(start, None)
+        elif is_char(k) and k in calls and k not in " \t":
+            self.menu = None
+            self.ask_menu(start, k)
+        elif k == "backspace" and self.menu and typed and self.menu["start"] == start and self.menu["row"] == self.r:
+            self.narrow_menu(typed)
+        else:
+            self.menu = None
+
+    def ask_menu(self, start, call):
+        if self.code.server.ready and not self.code.server.can.get("completionProvider"):
+            return
+        self.menu_asked = mine = object()
+        where = (self.path, self.r, start)
+
+        def answer(got, wrong):
+            if wrong or self.menu_asked is not mine or self.mode != "insert" or \
+                    where != (self.path, self.r, self.word_start()) or (self.menu and self.menu["pick"] >= 0):
+                return
+            part = isinstance(got, dict) and bool(got.get("isIncomplete"))
+            items = got.get("items") if isinstance(got, dict) else got
+            self.menu = {"row": self.r, "start": start, "part": part, "pick": -1, "typed": "", "shown": [],
+                         "items": [x for x in (menu_item(i, self.lines[self.r], start) for i in items or []) if x]}
+            self.narrow_menu(self.lines[self.r][start:self.c])
+        self.code.ask(self, "textDocument/completion",
+                      {"context": {"triggerKind": 2, "triggerCharacter": call} if call else {"triggerKind": 1}}, answer)
+
+    def narrow_menu(self, typed):
+        m, low = self.menu, typed.lower()
+        shown = [i for i in m["items"] if i[3].lower().startswith(low)]
+        shown.sort(key=lambda i: (not i[3].startswith(typed), i[2]))
+        if not shown or (len(shown) == 1 and shown[0][0] == typed):
+            self.menu = None
+            return
+        m["shown"], m["typed"], m["pick"] = shown, typed, -1
+
+    def menu_key(self, k):
+        """A key for the suggestions; False when it is not one of theirs."""
+        m = self.menu
+        step = {"tab": 1, "down": 1, "ctrl-n": 1, "shift-tab": -1, "up": -1, "ctrl-p": -1}.get(k) if not isinstance(k, tuple) else None
+        if step:
+            m["pick"] = (m["pick"] + 1 + step) % (len(m["shown"]) + 1) - 1
+            new = m["shown"][m["pick"]][0] if m["pick"] >= 0 else m["typed"]
+            line = self.lines[self.r]
+            old = line[m["start"]:self.c]
+            self.lines[self.r] = line[:m["start"]] + new + line[self.c:]
+            self.c = m["start"] + len(new)
+            self.changed(self.r)
+            self.auto_indented = None
+            if self.recording:                      # (for . : what it wrote, not the keys of the list)
+                self.dot[-1:] = ["backspace"] * len(old) + list(new)
+            return True
+        if k == "enter" and m["pick"] >= 0:
+            self.menu = None
+            if self.recording:
+                self.dot.pop()
+            return True
+        return False
+
+    def menu_box(self, width, room):
+        """The suggestions as rows of one width, the picked one lit."""
+        m = self.menu
+        top = max(0, min(m["pick"] - room + 1, len(m["shown"]) - room)) if m["pick"] >= room else 0
+        rows = m["shown"][top:top + room]
+        ww = min(max(cells(i[0]) for i in rows), max(10, width - 16))
+        kw = max(cells(i[1]) for i in rows)
+        out = []
+        for n, (word, kind, _, _) in enumerate(rows):
+            word = fit(word, ww)
+            style = UI["PICKED"] if top + n == m["pick"] else UI["panel-word"]
+            out.append(sgr(style) + " " + word + " " * (ww - cells(word) + 2) +
+                       ("" if top + n == m["pick"] else sgr(UI["panel-title"])) + kind.rjust(kw) + " " + OFF)
+        return out, ww + kw + 4
+
+    def popup_rows(self, width, room):
+        rows = []
+        for kind, text in self.popup:
+            ind = len(text) - len(text.lstrip(" "))
+            for x in textwrap.wrap(text, width - 4, subsequent_indent=" " * min(ind + 2, 20), drop_whitespace=True) or [""]:
+                rows.append((kind, x))
+        if len(rows) > room:
+            rows = rows[:room - 1] + [("", "...")]
+        bg = UI["panel"]
+        return [sgr(bg) + "  " + sgr(UI[kind], bg) + x + sgr(bg) + " " * max(0, width - 2 - cells(x)) + OFF if kind else
+                sgr(UI["panel-word"]) + "  " + x + " " * max(0, width - 2 - cells(x)) + OFF for kind, x in rows]
 
     # ------------------------------------------------------- the text ---
 
@@ -2221,6 +2995,7 @@ class Editor:
         self.last_key_at = time.monotonic()
         if self.msg[1] != "sticky":
             self.msg = ("", "")
+        self.popup = None
         if self.help_top is not None:
             self.help_key(k)
             return
@@ -2228,13 +3003,16 @@ class Editor:
             self.confirm_key(k)
             return
         if isinstance(k, tuple) and k[0] == "mouse":
+            self.menu = None
             self.mouse_key(k)
             return
         self.press_at = None                    # (a drag goes on only from its own press)
         if self.recording and not self.replaying:
             self.dot.append(k)
         if self.mode == "insert":
-            self.insert_key(k)
+            if not (self.menu and self.menu_key(k)):
+                self.insert_key(k)
+                self.after_typing(k)
             if self.mode != "insert":
                 self.recording = False
             self.keep_in_view()
@@ -2413,6 +3191,14 @@ class Editor:
             self.ex("q!")
         elif cmd in ("ctrl-c", "ctrl-q"):
             self.ask_quit()
+        elif cmd == "K":
+            self.explain()
+        elif cmd == "gd":
+            self.go_definition()
+        elif cmd in ("]d", "[d"):
+            self.next_problem(1 if cmd == "]d" else -1, n)
+        elif cmd == "ctrl-o":
+            self.go_back()
         elif cmd == "ctrl-g":
             size = sum(len(x) + 1 for x in self.lines)
             self.say("%s · %d lines · %s · line %d of %d (%d%%)%s" % (
@@ -2829,6 +3615,12 @@ class Editor:
             self.hl_search = False
         elif base in ("set", "se"):
             self.set_option(arg)
+        elif base == "lsp":
+            server = self.code.server if self.code else None
+            if server:
+                self.say("%s · %s · %s" % (server.name, "ready" if server.ready else "starting", server.root or "this file alone"))
+            else:
+                self.say(self.server_missing(), "warn")
         elif base == "run":
             self.run_file(arg)
         elif base == "settings":
@@ -2932,8 +3724,10 @@ class Editor:
                 self.mouse = on
             elif name == "list":
                 self.list = on
+            elif name == "lsp":
+                self.use_lsp = on
             else:
-                self.say("not a setting: %s (wrap, nu, rnu, ts=4, sw=4, mouse, list)" % opt, "error")
+                self.say("not a setting: %s (wrap, nu, rnu, ts=4, sw=4, mouse, list, lsp)" % opt, "error")
                 return False
         self.say("wrap %s · numbers %s · tab %d · indent %s" % (
             "on" if self.wrap else "off", "relative" if self.relative else "on" if self.number else "off",
@@ -3028,8 +3822,10 @@ class Editor:
             return
         keep_place(self.path, self.r, self.c)
         history, search, reg = self.history, self.search, self.reg
+        code, jumps = self.code, self.jumps
         self.__dict__.update(other.__dict__)
         self.history, self.search, self.reg = history, search, reg
+        self.code, self.jumps = code, jumps
         self.load_settings()
         trouble = self.msg if self.msg[1] == "error" else None
         place = read_places().get(self.path)
@@ -3282,7 +4078,8 @@ class Editor:
                 continue
             style = (f, b or line_bg)
             if style != cur:
-                out.append(sgr(FG.get(f, "") if f else "", BG.get(style[1], "") if style[1] else ""))
+                under = "4" if f and f[-1] == "~" else ""           # (a problem: underlined)
+                out.append(sgr(FG.get(f.rstrip("~"), "") if f else "", under, BG.get(style[1], "") if style[1] else ""))
                 cur = style
             out.append(ch)
             used += width_of(ch[0]) if ch else 0
@@ -3295,6 +4092,10 @@ class Editor:
         rows, width = self.text_rows(), self.text_width()
         gw = self.gutter_width()
         out, smap, cursor = [], [], None
+        wrong = self.problems_by_row()
+        marks = {}
+        for p in self.problems():
+            marks.setdefault(p[0], []).append(p)
         r = self.top
         self.bracket = None
         if self.mode in ("normal", "insert"):
@@ -3336,6 +4137,13 @@ class Editor:
                     for i in range(end, len(line)):
                         for col in range(starts[i], starts[i + 1]):
                             cells_[col][0], cells_[col][1] = ("·" if col == starts[i] else " "), "trail"
+            writing = self.mode == "insert" and r == self.r         # (not while you are at it)
+            if r in wrong and not writing:
+                for p in marks[r]:
+                    a = from16(line, p[1])
+                    b = from16(line, p[3]) if p[2] == r else len(line)
+                    for col in range(starts[min(a, max(0, len(line) - 1))] if line else 0, starts[max(b, min(a + 1, len(line)))]):
+                        cells_[col][1] = (cells_[col][1] or "").rstrip("~") + "~"
             here = r == self.r
             line_bg = "line" if here and self.mode != "vline" else None
             ind_w = starts[nb] if nb < len(starts) else 0
@@ -3347,11 +4155,17 @@ class Editor:
                 if len(out) >= rows:
                     break
                 if k == 0:
-                    num = self.gutter_text(r, gw)
+                    num = self.gutter_text(r, gw, wrong.get(r))
                 else:
                     num = " " * gw
                 piece = cells_[s:e]
                 more = (not self.wrap) and len(cells_) > e
+                room = width - lead - len(piece) - 4
+                if r in wrong and not writing and k == len(segs) - 1 and not more and room > 12 and (piece or not cells_):
+                    kind = PROBLEM[wrong[r][4]]
+                    piece = piece + [[ch, kind, None] for ch in "  ● "]
+                    for ch in fit(self.problem_text(wrong[r]), room):
+                        piece += [[ch, kind, None]] + ([["", kind, None]] if width_of(ch) == 2 else [])
                 body = (sgr(BG[line_bg]) + " " * lead if lead and line_bg else " " * lead) + \
                     self.paint(piece, line_bg, width - lead - (1 if more else 0))
                 if more:
@@ -3367,13 +4181,14 @@ class Editor:
         self.screen_map, self.gutter = smap, gw
         return out, cursor
 
-    def gutter_text(self, r, gw):
+    def gutter_text(self, r, gw, problem=None):
+        mark = sgr(FG[PROBLEM[problem[4]]]) + "●" + OFF + " " if problem else "  "
         if not (self.number or self.relative):
-            return " " * gw
+            return mark + " " * (gw - 2)
         here = r == self.r
         n = abs(r - self.r) if self.relative and not here else r + 1
         style = UI["num-here"] if here else UI["num"]
-        return sgr(style) + str(n).rjust(gw - 2) + "  " + OFF
+        return sgr(style) + str(n).rjust(gw - 2) + OFF + mark
 
     def keep_in_view(self):
         """The view moved so that the cursor is in it, a few lines from its edges."""
@@ -3475,7 +4290,7 @@ class Editor:
                 NEXT["obj"]
         if len(text) >= 2 and text[:2] in ("gu", "gU", "g~") and text[2:] in ("i", "a"):
             return text, NEXT["obj"]
-        if text in ("g", "z", "Z"):
+        if text in ("g", "z", "Z", "]", "["):
             return text + " · then", NEXT[text]
         if text[-1:] in CHAR_WAIT:
             return text + " · " + CHAR_WAIT[text[-1]], []
@@ -3486,7 +4301,8 @@ class Editor:
     def hints(self):
         """The keys worth knowing in this mode, for the bottom line."""
         if self.mode == "insert":
-            pairs = [("esc", "done"), ("ctrl-s", "save"), ("tab", "indent")]
+            pairs = [("tab", "pick"), ("enter", "take it"), ("esc", "done")] if self.menu else \
+                [("esc", "done"), ("ctrl-s", "save"), ("tab", "indent")]
         elif self.mode in ("visual", "vline"):
             pairs = [("d", "delete"), ("y", "copy"), ("c", "change"), ("> <", "indent"), ("o", "other end")]
         elif self.mode == "search":
@@ -3513,7 +4329,12 @@ class Editor:
         if folder and not folder.endswith(os.sep):
             folder += os.sep
         flags = (" " + ui("dot", "●") if self.modified else "") + (" " + ui("warn", "read-only") if self.readonly else "")
-        rights = [self.lang.name, "CRLF" if self.eol == "\r\n" else "LF",
+        found = [p[4] for p in self.problems()]
+        said = ["%d %s%s" % (n, word, "" if n == 1 else "s") for n, word in (
+            (found.count(1), "error"), (found.count(2), "warning")) if n]
+        if self.code and self.code.server and not self.code.server.ready:
+            said = [self.code.server.name + " is starting"]
+        rights = said + [self.lang.name, "CRLF" if self.eol == "\r\n" else "LF",
                   "tabs" if self.indent == "\t" else "%d spaces" % len(self.indent)]
         fixed = cells(" ve · ") + cells(flags) + 1
         while rights and fixed + cells(base) + cells(" · ".join(rights)) + 2 > width:
@@ -3551,6 +4372,10 @@ class Editor:
         pend = "".join(k if is_char(k) else "<%s>" % k for k in self.pending)
         right = (ui("pending", pend) + "  " if pend else "") + ui("right", pos + " · " + pct)
         text, kind = self.msg
+        if not text and self.mode == "normal" and not self.pending:
+            p = self.problems_by_row().get(self.r)
+            if p:
+                text, kind = "● " + self.problem_text(p), PROBLEM[p[4]]
         room = width - cells(badge) - cells(right) - 2
         if text:
             middle = " " + ui(kind if kind in UI else "info", fit(text, max(1, room - 1)))
@@ -3591,6 +4416,17 @@ class Editor:
         elif self.mode == "command":
             hints = self.ex_hints()
             panel = self.panel(": commands" if not self.completing else ": files", hints, width) if hints else None
+        elif self.popup:
+            panel = self.popup_rows(width, max(3, self.text_rows() * 2 // 3))
+        elif self.menu and self.menu["shown"] and cursor and self.mode == "insert":
+            below, above = len(body) - cursor[0], cursor[0] - 1
+            room = min(8, max(below, above), len(self.menu["shown"]))
+            box, w = self.menu_box(width - 2, max(1, room))
+            col = max(0, min(cursor[1] - 1 - cells(self.lines[self.r][self.menu["start"]:self.c]) - 1, width - w))
+            first = cursor[0] if below >= len(box) else cursor[0] - 1 - len(box)
+            for n, piece in enumerate(box):
+                if 0 <= first + n < len(body):
+                    body[first + n] = splice(body[first + n], col, piece, w)
         if panel:
             panel = panel[:max(1, self.text_rows() - 2)]
             low = cursor and cursor[0] > len(body) - len(panel)
@@ -3796,9 +4632,11 @@ def run(ed):
     out.flush()
     last, mouse = [], ed.mouse
     bar_file, bar = os.environ.get("LSX_BAR"), {}
+    ed.code = Code()
     try:
         while not ed.quit:
             size = shutil.get_terminal_size((80, 24))
+            ed.code.tick(ed)
             if bar_file:
                 bar = read_bar(bar_file) or bar         # (caught between two writes: the one before)
             if bar and size.lines >= 8:
@@ -3824,7 +4662,7 @@ def run(ed):
                 mouse = ed.mouse
             waiting = ed.pending and time.monotonic() - ed.last_key_at < 0.45
             flashing = ed.flash and time.monotonic() < ed.flash[1] + 0.05
-            for k in term.get(0.05 if (waiting or flashing) else 0.25):
+            for k in term.get(0.05 if (waiting or flashing or ed.code.busy) else 0.25):
                 if k == "ctrl-l":
                     last = []
                     continue
@@ -3857,6 +4695,7 @@ def run(ed):
         out.write(hand_back % mouse_off)
         out.flush()
         term.close()
+        ed.code.stop()
 
 
 def ending(code):
