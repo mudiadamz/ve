@@ -8,7 +8,7 @@ A text editor for the terminal, with Vim's keys and easier to read. One Python f
 - **It tells you what it is doing**: the mode in colour, the keys worth knowing beside it. Stop after `d` or `c` and it shows what can follow.
 - **Language servers**: errors in the text, what a name is, where it is defined, suggestions as you type.
 - **Runs your code**: `:run` saves the file and runs it.
-- **Easy on the eyes**: soft colours for Python, JavaScript, TypeScript, JSON, Markdown, shell, PowerShell, Java, C, C++, Rust, Go, HTML, CSS, YAML, TOML, SQL and diffs.
+- **Easy on the eyes**: soft colours for Python, JavaScript, TypeScript, JSON, Markdown, shell, PowerShell, Java, Kotlin, C, C++, C#, Rust, Go, PHP, Ruby, Lua, HTML, CSS, YAML, TOML, SQL and diffs.
 - **Careful with your files**: saved whole or not at all, line endings and encoding kept, a file changed by another program not saved over.
 
 Never used Vim? `ve --tutor` teaches the keys in five minutes, and this shows when you stop after `d`:
@@ -25,8 +25,8 @@ Vim and Neovim are great, and ve keeps their keys. But:
   ```
   wrap
   ts=2
-  run php = php
-  lsp php = intelephense --stdio
+  run dart = dart
+  lsp dart = dart language-server
   ```
 
   Want more than that? The whole editor is one Python file, `ve.py`: change it, start ve again, done.
@@ -77,45 +77,47 @@ ve script.py:120    open it at line 120
 
 ## Supported languages
 
-| Language | Files | Colours | `:run` | Language server |
-| --- | --- | --- | --- | --- |
-| Python | `.py` `.pyw` `.pyi` | yes | yes | yes |
-| JavaScript | `.js` `.mjs` `.cjs` `.jsx` | yes | yes | yes |
-| TypeScript | `.ts` `.tsx` | yes | yes | yes |
-| Shell | `.sh` `.bash` `.zsh`, Makefile, Dockerfile | yes | scripts only | your own |
-| PowerShell | `.ps1` `.psm1` `.psd1` | yes | `.ps1` | your own |
-| Go | `.go` | yes | yes | your own |
-| Rust | `.rs` | yes | with cargo | your own |
-| Java | `.java` | yes | yes | your own |
-| Kotlin | `.kt` | as Java | your own | your own |
-| C, C++ | `.c` `.h` `.cpp` `.hpp` `.cc` `.cxx` | yes | your own | your own |
-| C# | `.cs` | as C | your own | your own |
-| HTML, XML, SVG, Vue | `.html` `.htm` `.xml` `.svg` `.vue` | yes | your own | your own |
-| CSS, SCSS | `.css` `.scss` | yes | your own | your own |
-| JSON | `.json` `.jsonc` | yes | your own | your own |
-| YAML | `.yml` `.yaml` | yes | your own | your own |
-| TOML, INI | `.toml` `.ini` `.cfg` `.conf` | yes | your own | your own |
-| SQL | `.sql` | yes | your own | your own |
-| Markdown | `.md` `.markdown` | yes | your own | your own |
-| Diffs | `.diff` `.patch` | yes | your own | your own |
+| Language | Files | `:run` | Language server |
+| --- | --- | --- | --- |
+| Python | `.py` `.pyw` `.pyi` | yes | `npm install -g pyright` |
+| JavaScript | `.js` `.mjs` `.cjs` `.jsx` | yes | `npm install -g typescript` (7 or newer) |
+| TypeScript | `.ts` `.tsx` | yes | the same |
+| Shell | `.sh` `.bash` `.zsh`, Makefile | scripts | `npm install -g bash-language-server` (not for `.zsh`, Makefile) |
+| Dockerfile | Dockerfile | - | `npm install -g dockerfile-language-server-nodejs` |
+| PowerShell | `.ps1` `.psm1` `.psd1` | `.ps1` | - |
+| Go | `.go` | yes | `go install golang.org/x/tools/gopls@latest` |
+| Rust | `.rs` | with cargo | `rustup component add rust-analyzer` |
+| Java | `.java` | yes | [jdtls](https://github.com/eclipse-jdtls/eclipse.jdt.ls) |
+| Kotlin | `.kt` `.kts` | with kotlinc | [kotlin-lsp](https://github.com/Kotlin/kotlin-lsp) |
+| C, C++ | `.c` `.h` `.cpp` `.hpp` `.cc` `.cxx` | with cc, gcc or clang | [clangd](https://clangd.llvm.org/installation) |
+| C# | `.cs` | a project; a file alone with .NET 10 | `dotnet tool install -g csharp-ls` |
+| PHP | `.php` | yes | `npm install -g intelephense` |
+| Ruby | `.rb` `.rake` `.gemspec`, Gemfile, Rakefile | yes | `gem install solargraph` |
+| Lua | `.lua` | yes | [lua-language-server](https://github.com/LuaLS/lua-language-server) |
+| HTML | `.html` `.htm` | - | `npm install -g vscode-langservers-extracted` |
+| CSS, SCSS | `.css` `.scss` | - | the same |
+| JSON | `.json` `.jsonc` | - | the same |
+| XML, SVG | `.xml` `.svg` | - | [lemminx](https://github.com/eclipse-lemminx/lemminx) |
+| Vue | `.vue` | - | - |
+| YAML | `.yml` `.yaml` | - | `npm install -g yaml-language-server` |
+| TOML | `.toml` | - | [taplo](https://taplo.tamasfe.dev/) |
+| INI | `.ini` `.cfg` `.conf` | - | - |
+| SQL | `.sql` | - | `go install github.com/sqls-server/sqls@latest` |
+| Markdown | `.md` `.markdown` | - | [marksman](https://github.com/artempyanykh/marksman) |
+| Diffs | `.diff` `.patch` | - | - |
 
-"Your own" is one line in `:settings`: `run php = php`, `lsp php = intelephense --stdio`. A language that is not here can [borrow the colours of one that is](#other-file-extensions).
+All of them have colours. A language that is not here, or a `-`, takes [a line in the settings](#other-file-extensions).
 
 ## Run your code
 
-- `:run` saves the file and runs it: Python, JavaScript, TypeScript, PowerShell, shell, Java, Go, and Rust with cargo. `:run a b` gives it words.
+- `:run` saves the file and runs it: Python, JavaScript, TypeScript, PowerShell, shell, Java, Kotlin, C, C++, C#, Go, PHP, Ruby, Lua, and Rust with cargo. `:run a b` gives it words.
+- C, C++ and Kotlin are compiled first, one file alone, into ve's own cache folder. For more files: `:!make`.
 - `:!git diff %` runs any command. `%` is the file you are in. On Windows the command is PowerShell's.
 - Both run in the file's folder, with the whole terminal. `ctrl-c` stops the program, not ve. Any key brings the text back.
 
 ## Language servers
 
-ve uses the same language servers as Neovim and VS Code. Install one, and it starts by itself with the next file you open:
-
-| For | Install |
-| --- | --- |
-| Python | `npm install -g pyright` |
-| JavaScript, TypeScript | `npm install -g typescript` (7 or newer), or typescript-language-server with an older one |
-| Another language | `lsp php = intelephense --stdio` in `:settings` |
+ve uses the same language servers as Neovim and VS Code. Install one, and it starts by itself with the next file you open. [The table above](#supported-languages) says which; `lsp dart = dart language-server` in `:settings` names another. With a TypeScript older than 7, install typescript-language-server too.
 
 | Key | What it does |
 | --- | --- |
@@ -126,7 +128,7 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 | `:lsp` | which server helps here, or why none |
 
 - A server runs beside ve while the file is open and can take a few hundred MB of memory. `nolsp` in `:settings` turns them off, `lsp py = off` for one extension.
-- ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (TypeScript of the project's own `node_modules`, say), as it does in other editors.
+- ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (its `node_modules`, or the build files of Rust, Java, Kotlin, C# and Ruby), as it does in other editors. For projects you do not trust: `nolsp`.
 - Taking a suggestion writes the word only; it adds no imports.
 
 ## Settings
@@ -148,12 +150,13 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 In `:settings`, one a line:
 
 ```
-ext php = c          .php files get the colours of C
-run php = php        what :run does with them; the file goes on the end
-run lua = lua % -v   or where a % stands
+ext dart = java                    .dart files get the colours of Java
+run dart = dart                    what :run does with them; the file goes on the end
+run lua = lua % -v                 or where a % stands
+lsp dart = dart language-server    their language server
 ```
 
-Languages for `ext`: python, javascript, json, shell, powershell, java, c, rust, go, css, yaml, ini, sql, markdown, html, diff, text.
+Languages for `ext`: python, javascript, json, shell, powershell, java, kotlin, c, csharp, rust, go, php, ruby, lua, css, yaml, ini, sql, markdown, html, diff, text.
 A line of yours goes before what ve does by itself, so `run py = py -3.12` works too.
 
 `NO_COLOR=1` turns the colours off.

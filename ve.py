@@ -16,8 +16,9 @@ v V to select, / n N * # to search, :w :q :wq :x :e :s :set and :NUMBER.
 
 Easier to read than Vim as it comes:
     - the text in soft colours by its language (Python, JavaScript and
-      TypeScript, JSON, Markdown, shell, PowerShell, Java, C and C++, Rust,
-      Go, HTML and XML, CSS, YAML, TOML and INI, SQL, diffs);
+      TypeScript, JSON, Markdown, shell, PowerShell, Java, Kotlin, C and C++,
+      C#, Rust, Go, PHP, Ruby, Lua, HTML and XML, CSS, YAML, TOML and INI,
+      SQL, diffs);
     - the line you are on lit, its number bright; the others dim;
     - a faint guide down each level of indentation, spaces left at the
       end of a line shown as dim dots;
@@ -47,21 +48,20 @@ changed on disk since it was opened is not saved over without :w!. If
 ve itself trips over a bug, it says so and your text stays as it was.
 
 :run saves the file and runs it (Python, JavaScript, TypeScript, PowerShell,
-shell, Java, Go, Rust with cargo): it has the whole terminal, and any key
-after it brings the text back. :!command runs any command so, % in it the
-file's name. Both run in the file's folder.
+shell, Java, Kotlin, C, C++, C#, Go, PHP, Ruby, Lua, Rust with cargo): it has
+the whole terminal, and any key after it brings the text back. :!command runs
+any command so, % in it the file's name. Both run in the file's folder.
 
-With a language server on PATH (pyright for Python,
-typescript-language-server for JavaScript and TypeScript) ve marks problems
-in the text, ]d and [d go from one to the next, K explains the name under
+With a language server on PATH (pyright for Python, clangd for C, gopls for
+Go ...: :lsp names the one a file wants) ve marks problems in the text, ]d and [d go from one to the next, K explains the name under
 the cursor, gd goes to where it is defined and ctrl-o back, and suggestions
-show as you type: tab picks one, enter takes it. "lsp php = COMMAND" in the
+show as you type: tab picks one, enter takes it. "lsp dart = COMMAND" in the
 settings names another one; "nolsp" there turns them off.
 
 Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
 a line: :settings opens it. There you also say what ve does with an
-extension it does not know: "ext php = c" colours .php files as C, and
-"run php = php" is what :run does with them.
+extension it does not know: "ext dart = java" colours .dart files as Java,
+and "run dart = dart" is what :run does with them.
 
 ? in ve: every key. Needs Python 3.8+, nothing else; Windows, macOS, Linux.
 """
@@ -82,6 +82,7 @@ import time
 import traceback
 import unicodedata
 import urllib.parse
+import zlib
 
 VERSION = "1.3.0"
 WINDOWS = os.name == "nt"
@@ -295,6 +296,36 @@ LANGS = {
               "using try catch throw constexpr operator friend explicit mutable this",
               "true false NULL nullptr", "int long short char float double void bool size_t auto", caps=True,
               pre=True, defs="struct class enum union namespace", **C_LIKE),
+    "csharp": Lang("csharp", "abstract as async await base break case catch checked class const continue default "
+                   "delegate do else enum event explicit extern finally fixed for foreach get goto if implicit in "
+                   "init interface internal is lock nameof namespace new not operator or and out override params "
+                   "partial private protected public readonly record ref required return sealed set sizeof "
+                   "stackalloc static struct switch this throw try typeof unchecked unsafe using value virtual "
+                   "volatile when where while with yield", "true false null",
+                   "bool byte sbyte char decimal double float int uint nint nuint long ulong short ushort object "
+                   "string dynamic var void", multi=('"""',), defs="class struct interface enum namespace",
+                   caps=True, pre=True, **C_LIKE),
+    "kotlin": Lang("kotlin", "abstract actual annotation as break by catch class companion const constructor "
+                   "continue crossinline data do else enum expect external final finally for fun get if import in "
+                   "infix init inline inner interface internal is lateinit noinline object open operator out "
+                   "override package private protected public reified return sealed set super suspend tailrec "
+                   "this throw try typealias val value var vararg when where while", "true false null it",
+                   multi=('"""',), defs="class interface object typealias", caps=True, decorators=True, **C_LIKE),
+    "php": Lang("php", "abstract and as break callable case catch class clone const continue declare default do "
+                "echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile enum extends final "
+                "finally fn for foreach function global goto if implements include include_once instanceof "
+                "insteadof interface isset list match namespace new or print private protected public readonly "
+                "require require_once return static switch throw trait try unset use var while xor yield",
+                "true false null TRUE FALSE NULL self parent $this",
+                "array bool float int iterable mixed never object string void", line=("//", "#"),
+                block=("/*", "*/"), defs="class interface trait enum", caps=True, vars=r"\$\w+"),
+    "ruby": Lang("ruby", "alias and begin break case class def defined? do else elsif end ensure for if in module "
+                 "next not or redo rescue retry return super then undef unless until when while yield require "
+                 "require_relative include extend attr_reader attr_writer attr_accessor private protected public "
+                 "raise loop lambda proc puts", "true false nil self", line=("#",), defs="def class module",
+                 caps=True, vars=r"\$\w+", keys=r"@{1,2}[^\W\d]\w*|(?<!:):[^\W\d]\w*[?!]?|[^\W\d]\w*:(?=\s)"),
+    "lua": Lang("lua", "and break do else elseif end for function goto if in local not or repeat return then until "
+                "while", "true false nil self", line=("--",), block=("--[[", "]]"), multi=("[[",)),
     "rust": Lang("rust", "fn let mut pub struct enum impl trait use mod match if else loop while for in return "
                  "break continue as where move ref crate super const static unsafe async await dyn type",
                  "true false None Some Ok Err self Self", "i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize "
@@ -324,14 +355,15 @@ EXTS = {
     "py": "python", "pyw": "python", "pyi": "python", "js": "javascript", "jsx": "javascript",
     "ts": "javascript", "tsx": "javascript", "mjs": "javascript", "cjs": "javascript", "json": "json",
     "jsonc": "json", "md": "markdown", "markdown": "markdown", "sh": "shell", "bash": "shell", "zsh": "shell",
-    "ps1": "powershell", "psm1": "powershell", "psd1": "powershell", "java": "java", "kt": "java",
-    "c": "c", "h": "c", "cpp": "c", "hpp": "c", "cc": "c", "cxx": "c", "cs": "c", "rs": "rust", "go": "go",
+    "ps1": "powershell", "psm1": "powershell", "psd1": "powershell", "java": "java", "kt": "kotlin", "kts": "kotlin",
+    "c": "c", "h": "c", "cpp": "c", "hpp": "c", "cc": "c", "cxx": "c", "cs": "csharp", "rs": "rust", "go": "go",
+    "php": "php", "rb": "ruby", "rake": "ruby", "gemspec": "ruby", "lua": "lua",
     "html": "html", "htm": "html", "xml": "html", "svg": "html", "vue": "html", "css": "css", "scss": "css",
     "yml": "yaml", "yaml": "yaml", "toml": "ini", "ini": "ini", "cfg": "ini", "conf": "ini", "sql": "sql",
     "diff": "diff", "patch": "diff", "txt": "text",
 }
 NAMES = {"makefile": "shell", "dockerfile": "shell", ".bashrc": "shell", ".zshrc": "shell", ".profile": "shell",
-         ".gitattributes": "ini", ".gitignore": "shell", "commit_editmsg": "diff"}
+         ".gitattributes": "ini", ".gitignore": "shell", "commit_editmsg": "diff", "gemfile": "ruby", "rakefile": "ruby"}
 PROSE = ("markdown", "text")     # wrapped at a word from the start
 
 
@@ -343,7 +375,8 @@ def detect_lang(path, first_line=""):
     if ext in EXTS:
         return EXTS[ext]
     if first_line.startswith("#!"):
-        for word, lang in (("python", "python"), ("node", "javascript"), ("sh", "shell"), ("pwsh", "powershell")):
+        for word, lang in (("python", "python"), ("node", "javascript"), ("php", "php"), ("ruby", "ruby"),
+                           ("lua", "lua"), ("pwsh", "powershell"), ("sh", "shell")):
             if word in first_line:
                 return lang
     return "text"
@@ -388,9 +421,6 @@ def highlight(lang, line, state=None):
     named = False                                   # the word after def, class, fn ...
     while i < n:
         ch = line[i]
-        if lang.line and any(line.startswith(t, i) for t in lang.line):
-            spans.append((i, n, "com"))
-            break
         if lang.block and line.startswith(lang.block[0], i):
             j = line.find(lang.block[1], i + len(lang.block[0]))
             if j < 0:
@@ -399,14 +429,18 @@ def highlight(lang, line, state=None):
             spans.append((i, j + len(lang.block[1]), "com"))
             i = j + len(lang.block[1])
             continue
+        if lang.line and any(line.startswith(t, i) for t in lang.line):     # (after the block: Lua's --[[ is no --)
+            spans.append((i, n, "com"))
+            break
         delim = next((d for d in lang.multi if line.startswith(d, i)), None)
         if delim:
-            j = close_of(line, i + len(delim), delim)
+            end = "]]" if delim == "[[" else delim
+            j = close_of(line, i + len(delim), end)
             if j < 0:
                 spans.append((i, n, "str"))
-                return spans, ("str", delim)
-            spans.append((i, j + len(delim), "str"))
-            i = j + len(delim)
+                return spans, ("str", end)
+            spans.append((i, j + len(end), "str"))
+            i = j + len(end)
             continue
         if ch in lang.strings and lang.strings:
             j = close_of(line, i + 1, ch)
@@ -925,8 +959,8 @@ KEYS = [
     ("Commands", ":set wrap  nowrap", "long lines wrapped at a word, or running off the side"),
     ("Commands", ":set nu  rnu  ts=4", "line numbers, numbers counted from here, tab width"),
     ("Commands", ":settings", "the settings kept for every file, one a line; saved, they work at once"),
-    ("Commands", "ext php = c", "in the settings: .php files in the colours of C"),
-    ("Commands", "run php = php", "in the settings: what :run does with .php files"),
+    ("Commands", "ext dart = java", "in the settings: .dart files in the colours of Java"),
+    ("Commands", "run dart = dart", "in the settings: what :run does with .dart files"),
     ("Commands", ":sort  :d  :noh", "sort the lines, delete them, stop lighting matches"),
     ("Commands", "?  f1  :help", "this list"),
 ]
@@ -993,10 +1027,10 @@ SETTINGS_START = """\
 #
 # Extensions: which language colours them, and what :run does with them
 # (the file goes on the end, or where a % stands).
-# ext php = c
-# run php = php
+# ext dart = java
+# run dart = dart
 # Its language server, from PATH ("off" for none).
-# lsp php = intelephense --stdio
+# lsp dart = dart language-server
 """
 
 
@@ -1028,9 +1062,9 @@ def read_settings():
 
 
 def read_extensions():
-    """What the settings say of extensions: ({"php": "c"} their language,
-    {"php": "php -f"} what runs them, what is wrong with a line or "",
-    {"php": "intelephense --stdio"} their server)."""
+    """What the settings say of extensions: ({"dart": "java"} their language,
+    {"dart": "dart run"} what runs them, what is wrong with a line or "",
+    {"dart": "dart language-server"} their server)."""
     langs, runs, wrong, servers = {}, {}, "", {}
     for line in settings_lines():
         m = EXT_LINE.match(line)
@@ -1038,7 +1072,7 @@ def read_extensions():
             continue
         kind, ext, value = m.groups()
         if not ext:
-            wrong = "%s: write it as %s" % (line, {"ext": "ext php = c", "run": "run php = php"}.get(kind, "lsp php = COMMAND"))
+            wrong = "%s: write it as %s" % (line, {"ext": "ext dart = java", "run": "run dart = dart"}.get(kind, "lsp dart = COMMAND"))
         elif kind == "run":
             runs[ext.lower()] = value
         elif kind == "lsp":
@@ -1153,6 +1187,49 @@ def unquoted(words):
     return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
 
 
+THEN = "\n"             # between two commands, the second run if the first did well (no typed word is this)
+
+
+def built(path, ending_):
+    """Where a program made from this file goes: ve's own folder, not the project's."""
+    folder = os.path.join(cache_dir(), "built", "%08x" % zlib.crc32(os.fsencode(path)))
+    os.makedirs(folder, exist_ok=True)
+    return os.path.join(folder, os.path.splitext(os.path.basename(path))[0] + ending_)
+
+
+def compiled(path, ext):
+    """As runner(), for a language that is made into a program first."""
+    if ext == ".kt":
+        needs = ("kotlinc",), ("java",)
+    else:
+        needs = (("cc", "gcc", "clang") if ext == ".c" else ("c++", "g++", "clang++"),)
+    tools = [next(filter(None, map(shutil.which, names)), None) for names in needs]
+    if None in tools:
+        return None, "it needs %s, which is not here" % " or ".join(needs[tools.index(None)])
+    try:
+        out = built(path, ".jar" if ext == ".kt" else ".exe" if WINDOWS else "")
+    except OSError as exc:
+        return None, "no place for the program: %s" % (exc.strerror or exc)
+    if ext == ".kt":
+        return [tools[0], path, "-include-runtime", "-d", out, THEN, tools[1], "-jar", out], ""
+    return [tools[0], path, "-o", out] + ([] if WINDOWS else ["-lm"]) + [THEN, out], ""
+
+
+def csharp_project(path):
+    """The .csproj this file belongs to, or None."""
+    folder = os.path.dirname(path)
+    while True:
+        try:
+            found = sorted(x for x in os.listdir(folder) if x.lower().endswith(".csproj"))
+        except OSError:
+            found = []
+        if found:
+            return os.path.join(folder, found[0])
+        if os.path.dirname(folder) == folder:
+            return None
+        folder = os.path.dirname(folder)
+
+
 def runner(path, first_line=""):
     """(the command that runs this file, "") or (None, why not)."""
     own = read_extensions()[1].get(ext_of(path))
@@ -1195,6 +1272,21 @@ def runner(path, first_line=""):
         ways = (["go", "run"],)
     elif ext == ".java":
         ways = (["java"],)
+    elif ext in (".c", ".cpp", ".cc", ".cxx", ".kt"):
+        return compiled(path, ext)
+    elif ext == ".kts":
+        ways = (["kotlinc", "-script"],)
+    elif ext == ".cs":
+        found, project = shutil.which("dotnet"), csharp_project(path)
+        if not found:
+            return None, "it needs dotnet, which is not here"
+        return [found, "run"] + (["--project", project] if project else [path]) + ["--"], ""
+    elif lang == "php":
+        ways = (["php"],)
+    elif lang == "ruby":
+        ways = (["ruby"],)
+    elif lang == "lua":
+        ways = (["lua"], ["luajit"])
     else:
         if ext:
             return None, "no way known to run it: put  run %s = COMMAND  in :settings, or use :!command" % ext[1:]
@@ -1228,7 +1320,7 @@ def shell_command(words):
 
 # ---------------------------------------------------- language servers ---
 #
-# The programs that know a language (pyright, typescript-language-server):
+# The programs that know a language (pyright, clangd, gopls ...):
 # the ones Neovim and VS Code use, spoken to in the same protocol (LSP) over
 # their stdin and stdout. All of the talking is on threads of its own; the
 # editor looks at what came in between two keys, and never waits for it.
@@ -1236,15 +1328,51 @@ def shell_command(words):
 SERVERS = {
     "python": (["pyright-langserver", "--stdio"], ["basedpyright-langserver", "--stdio"], ["pylsp"]),
     "javascript": (["typescript-language-server", "--stdio"], ["tsc", "--lsp", "--stdio"]),
+    "shell": (["bash-language-server", "start"],),
+    "dockerfile": (["docker-langserver", "--stdio"],),
+    "go": (["gopls"],),
+    "rust": (["rust-analyzer"],),
+    "java": (["jdtls"],),
+    "kotlin": (["kotlin-lsp", "--stdio"], ["kotlin-language-server"]),
+    "c": (["clangd"],),
+    "csharp": (["csharp-ls"],),
+    "php": (["intelephense", "--stdio"], ["phpactor", "language-server"]),
+    "ruby": (["solargraph", "stdio"], ["ruby-lsp"]),
+    "lua": (["lua-language-server"],),
+    "html": (["vscode-html-language-server", "--stdio"],),
+    "css": (["vscode-css-language-server", "--stdio"],),
+    "json": (["vscode-json-language-server", "--stdio"],),
+    "xml": (["lemminx"],),
+    "yaml": (["yaml-language-server", "--stdio"],),
+    "toml": (["taplo", "lsp", "stdio"],),
+    "sql": (["sqls"],),
+    "markdown": (["marksman", "server"],),
 }
-SERVER_INSTALL = {"python": "npm install -g pyright", "javascript": "npm install -g typescript"}
+WEB_SERVERS = "npm install -g vscode-langservers-extracted"
+SERVER_INSTALL = {
+    "python": "npm install -g pyright", "javascript": "npm install -g typescript",
+    "shell": "npm install -g bash-language-server", "dockerfile": "npm install -g dockerfile-language-server-nodejs",
+    "go": "go install golang.org/x/tools/gopls@latest", "rust": "rustup component add rust-analyzer",
+    "java": "jdtls, from Eclipse", "kotlin": "kotlin-lsp, from JetBrains", "c": "clangd, from LLVM",
+    "csharp": "dotnet tool install -g csharp-ls", "php": "npm install -g intelephense",
+    "ruby": "gem install solargraph", "lua": "lua-language-server, from LuaLS",
+    "html": WEB_SERVERS, "css": WEB_SERVERS, "json": WEB_SERVERS, "xml": "lemminx, from Eclipse",
+    "yaml": "npm install -g yaml-language-server", "toml": "cargo install taplo-cli --features lsp",
+    "sql": "go install github.com/sqls-server/sqls@latest", "markdown": "marksman",
+}
+# Files whose server is not the one of the language that colours them ("": none).
+SERVED_AS = {"dockerfile": "dockerfile", ".bashrc": "shell", ".profile": "shell", "gemfile": "ruby", "rakefile": "ruby",
+             "zsh": "", "vue": "", "xml": "xml", "svg": "xml", "toml": "toml", "ini": "", "cfg": "", "conf": ""}
 # What a server asks of its settings. No imports added by a suggestion:
 # taking one here writes its word and nothing else.
-SERVER_SETTINGS = {"python": {"analysis": {"autoImportCompletions": False, "diagnosticMode": "openFilesOnly"}}}
+SERVER_SETTINGS = {"python": {"analysis": {"autoImportCompletions": False, "diagnosticMode": "openFilesOnly"}},
+                   "json": {"validate": {"enable": True}}, "css": {"validate": True}, "scss": {"validate": True},
+                   "html": {"validate": {"styles": True, "scripts": True}}}
 LANGUAGE_IDS = {"py": "python", "pyi": "python", "pyw": "python", "js": "javascript", "mjs": "javascript", "cjs": "javascript",
                 "jsx": "javascriptreact", "ts": "typescript", "tsx": "typescriptreact", "sh": "shellscript",
                 "bash": "shellscript", "rs": "rust", "rb": "ruby", "cs": "csharp", "kt": "kotlin", "h": "c", "cc": "cpp",
-                "cxx": "cpp", "hpp": "cpp", "yml": "yaml", "md": "markdown", "ps1": "powershell"}
+                "cxx": "cpp", "hpp": "cpp", "yml": "yaml", "md": "markdown", "ps1": "powershell",
+                "kts": "kotlin", "zsh": "shellscript", "svg": "xml", "htm": "html", "rake": "ruby", "gemspec": "ruby"}
 ROOT_MARKS = (".git", "pyproject.toml", "pyrightconfig.json", "setup.py", "setup.cfg", "requirements.txt", "package.json",
               "tsconfig.json", "jsconfig.json", "Cargo.toml", "go.mod", "composer.json", "pom.xml", "build.gradle")
 SERVER_LINES = 20000                # a longer file is not given to a server
@@ -1290,6 +1418,42 @@ def server_command(words):
         if node and os.path.isfile(script):
             return [node, script] + words[1:]
     return [found] + words[1:]
+
+
+def rust_analyzer_here():
+    """rustup puts a rust-analyzer on PATH that only says it is not installed,
+    till the real one is: that is not one to start."""
+    found = on_path("rust-analyzer")
+    if not found or not any(os.path.isfile(os.path.join(os.path.dirname(found), x)) for x in ("rustup", "rustup.exe")):
+        return bool(found)
+    chains = os.path.join(os.environ.get("RUSTUP_HOME") or os.path.expanduser("~/.rustup"), "toolchains")
+    try:
+        return any(os.path.isfile(os.path.join(chains, x, "bin", os.path.basename(found))) for x in os.listdir(chains))
+    except OSError:
+        return True                                 # (rustup keeps them elsewhere: let it try)
+
+
+def served_as(path, lang):
+    """The name in SERVERS for this file, or "" when none fits."""
+    base, ext = os.path.basename(path).lower(), ext_of(path)
+    if base in NAMES:
+        return SERVED_AS.get(base, "")
+    if ext in EXTS:
+        return SERVED_AS.get(ext, EXTS[ext])
+    if ext in read_extensions()[0] and lang not in ("python", "javascript"):
+        return ""                                   # (.dart in the colours of Java is not Java)
+    return lang
+
+
+def language_id(path, lang):
+    """What servers call this file's language."""
+    base, ext = os.path.basename(path).lower(), ext_of(path)
+    if base == "jsconfig.json" or re.fullmatch(r"tsconfig(\..+)?\.json", base):
+        return "jsonc"                              # (remarks are fine in these)
+    if base in NAMES or not ext:
+        kind = served_as(path, lang) or lang
+        return "shellscript" if kind == "shell" else kind
+    return LANGUAGE_IDS.get(ext, ext)
 
 
 def find_tsserver(path):
@@ -1580,14 +1744,17 @@ class Code:
                 return None, "your settings: a quote is not closed: %s" % own
             cmd = server_command(words)
             return (cmd, tool_name(words[0])) if cmd else (None, "your settings name %s, which is not on PATH" % words[0])
-        for words in SERVERS.get(ed.lang.name, ()):
+        kind = served_as(ed.path, ed.lang.name)
+        for words in SERVERS.get(kind, ()):
             if words[0] == "typescript-language-server" and not find_tsserver(ed.path):
+                continue
+            if words[0] == "rust-analyzer" and not rust_analyzer_here():
                 continue
             cmd = server_command(words)
             if cmd:
                 return cmd, words[0].replace("-langserver", "")
-        if ed.lang.name in SERVERS:
-            return None, "no language server for it here: " + SERVER_INSTALL[ed.lang.name]
+        if kind in SERVERS:
+            return None, "no language server for it here: " + SERVER_INSTALL[kind]
         return None, "no language server for .%s files: put  lsp %s = COMMAND  in :settings" % (ext, ext) if ext else \
             "no language server for this file"
 
@@ -1613,7 +1780,7 @@ class Code:
         self.server = self.servers[key]
         self.uri, self.version, self.sent, self.saved = path_uri(ed.path), 1, ed.version, ed.saved_version
         self.server.notify("textDocument/didOpen", {"textDocument": {
-            "uri": self.uri, "languageId": LANGUAGE_IDS.get(ext_of(ed.path), ext_of(ed.path) or ed.lang.name),
+            "uri": self.uri, "languageId": language_id(ed.path, ed.lang.name),
             "version": 1, "text": self.text(ed)}})
 
     @staticmethod
@@ -3754,7 +3921,11 @@ class Editor:
             return
         if (self.modified or not os.path.exists(self.path)) and not self.write():
             return                                  # (write said why)
-        shown = " ".join([tool_name(cmd[0])] + [os.path.basename(x) if x == self.path else x for x in cmd[1:]] + words)
+        if THEN in cmd:                             # (made, then run: its folder is of no interest)
+            shown = "%s %s && %s" % (tool_name(cmd[0]), os.path.basename(self.path), " ".join(
+                [tool_name(cmd[cmd.index(THEN) + 1])] + [os.path.basename(x) for x in cmd[cmd.index(THEN) + 2:]] + words))
+        else:
+            shown = " ".join([tool_name(cmd[0])] + [os.path.basename(x) if x == self.path else x for x in cmd[1:]] + words)
         self.to_run = (cmd + words, shown, self.folder())
 
     def run_command(self, words):
@@ -4712,6 +4883,12 @@ def run_outside(job):
     old = None
     try:
         old = signal.signal(signal.SIGINT, lambda *_: None)
+        if THEN in cmd:
+            first = cmd.index(THEN)
+            code = subprocess.call(cmd[:first], cwd=folder)
+            if code:
+                return code
+            cmd = cmd[first + 1:]
         return subprocess.call(cmd, cwd=folder)
     except OSError as exc:
         return exc.strerror or str(exc)

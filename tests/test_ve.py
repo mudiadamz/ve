@@ -653,7 +653,29 @@ class Colours(unittest.TestCase):
         self.assertEqual(self.styles("shell", "echo $HOME")[0]["$HOME"], "var")
         self.assertEqual(self.styles("javascript", "/* a */ let")[0]["let"], "kw")
 
+    def test_kotlin_csharp_php_ruby_lua(self):
+        for lang, line, want in (
+                ("kotlin", 'override fun go(a: Int) = "x" // y', {"override": "kw", "go": "fn", "Int": "type", "// y": "com"}),
+                ("csharp", 'public string Go(int a) => "x"; // y', {"public": "kw", "string": "type", "Go": "type", "// y": "com"}),
+                ("csharp", "#region a", {"#region a": "pre"}),
+                ("php", 'public function go($a) { return $this; } # y', {"function": "kw", "go": "fn", "$a": "var", "$this": "const", "# y": "com"}),
+                ("ruby", 'def go(a) = @b + :c + Foo::Bar # y', {"def": "kw", "go": "fn", "@b": "fn", ":c": "fn", "Bar": "type", "# y": "com"}),
+                ("lua", 'local a = go("x") -- y', {"local": "kw", "go": "fn", '"x"': "str", "-- y": "com"})):
+            got, state = self.styles(lang, line)
+            self.assertIsNone(state)
+            for word, style in want.items():
+                self.assertEqual(got.get(word), style, (lang, word))
+
+    def test_lua_runs_on_over_lines(self):
+        for start, kind in (("--[[ a", "com"), ("x = [[ a", "str")):
+            _, state = self.styles("lua", start)
+            got, state = self.styles("lua", "b ]] local", state)
+            self.assertEqual((got["b ]]"], got["local"], state), (kind, "kw", None))
+
     def test_the_language_from_the_name(self):
+        for name, lang in (("a.kt", "kotlin"), ("a.cs", "csharp"), ("a.php", "php"), ("Gemfile", "ruby"), ("a.lua", "lua")):
+            self.assertEqual(ve.detect_lang(name), lang)
+        self.assertEqual(ve.detect_lang("run", "#!/usr/bin/env pwsh"), "powershell")
         self.assertEqual(ve.detect_lang("a/b.py"), "python")
         self.assertEqual(ve.detect_lang("Makefile"), "shell")
         self.assertEqual(ve.detect_lang("run", "#!/usr/bin/env python3"), "python")
@@ -790,6 +812,42 @@ class Running(unittest.TestCase):
             cmd, why = ve.runner(os.path.join(self.tmp, name))
             self.assertIn(tool, os.path.basename(cmd[0]), why)
             self.assertEqual(os.path.basename(cmd[-1]), name)
+
+    def test_php_ruby_lua_and_csharp(self):
+        self.here |= {"php", "ruby", "luajit", "dotnet"}
+        for name, tool in (("a.php", "php"), ("a.rb", "ruby"), ("a.lua", "luajit")):
+            path = os.path.join(self.tmp, name)
+            self.assertEqual(ve.runner(path)[0], ["/bin/" + tool, path])
+        path = os.path.join(self.tmp, "a.cs")
+        with mock.patch.object(ve, "csharp_project", lambda path: None):
+            self.assertEqual(ve.runner(path)[0], ["/bin/dotnet", "run", path, "--"])
+        project = self.open("a.csproj").path
+        self.assertEqual(ve.runner(path)[0], ["/bin/dotnet", "run", "--project", project, "--"])
+
+    def test_c_is_made_and_then_run(self):
+        self.here |= {"gcc", "g++", "kotlinc"}
+        with mock.patch.object(ve, "cache_dir", lambda: self.tmp):
+            ed = typed(self.open("a.c"), "x:run one<enter>")
+            cmd, shown, _ = ed.to_run
+            made = cmd.index(ve.THEN)
+            self.assertEqual(cmd[:3], ["/bin/gcc", ed.path, "-o"])
+            self.assertEqual(cmd[made + 1:], [cmd[3], "one"])
+            self.assertNotEqual(os.path.dirname(cmd[3]), os.path.dirname(ed.path))
+            self.assertTrue(shown.startswith("gcc a.c && a"), shown)
+            self.assertEqual(ve.runner("/x/a.cpp")[0][0], "/bin/g++")
+            self.assertEqual(ve.runner("/x/a.kt")[0][-3:-1], ["/bin/java", "-jar"])
+        self.assertIsNone(ve.runner("/x/a.h")[0])
+        self.here -= {"gcc", "java"}
+        self.assertIn("cc or gcc or clang", ve.runner("/x/a.c")[1])
+        self.assertIn("java", ve.runner("/x/a.kt")[1])
+
+    def test_what_could_not_be_made_is_not_run(self):
+        mark = os.path.join(self.tmp, "ran")
+        second = [sys.executable, "-c", "open(%r, 'w').close()" % mark]
+        for code in (3, 0):
+            first = [sys.executable, "-c", "raise SystemExit(%d)" % code]
+            self.assertEqual(ve.run_outside((first + [ve.THEN] + second, "", self.tmp)), code)
+            self.assertEqual(os.path.exists(mark), code == 0)
 
     def test_shell(self):
         with mock.patch.object(ve, "WINDOWS", False):
@@ -1133,6 +1191,39 @@ class ServerPieces(unittest.TestCase):
         ed.path = None
         self.assertIsNone(ve.Code().choose(ed)[0])
 
+    def test_each_language_has_its_server(self):
+        self.assertEqual(set(ve.SERVERS), set(ve.SERVER_INSTALL))
+        self.assertLessEqual(set(ve.SERVED_AS.values()) - {""}, set(ve.SERVERS))
+        with mock.patch.object(ve, "on_path", lambda name: "/bin/" + name), mock.patch.object(ve, "rust_analyzer_here", lambda: True):
+            for name, server, called in (
+                    ("a.go", "gopls", "go"), ("a.rs", "rust-analyzer", "rust"), ("a.h", "clangd", "c"), ("a.cpp", "clangd", "cpp"),
+                    ("a.cs", "csharp-ls", "csharp"), ("a.kts", "kotlin-lsp", "kotlin"), ("a.php", "intelephense", "php"),
+                    ("a.svg", "lemminx", "xml"), ("a.toml", "taplo", "toml"), ("a.scss", "vscode-css-language-server", "scss"),
+                    ("Dockerfile", "docker-langserver", "dockerfile"), (".bashrc", "bash-language-server", "shellscript"),
+                    ("tsconfig.json", "vscode-json-language-server", "jsonc"), ("Gemfile", "solargraph", "ruby")):
+                ed = ve.Editor(os.path.join(TMP, name))
+                self.assertEqual(ve.Code().choose(ed)[0][0], "/bin/" + server, name)
+                self.assertEqual(ve.language_id(ed.path, ed.lang.name), called, name)
+            for name in ("Makefile", ".gitignore", "a.zsh", "a.vue", "a.ini", "a.txt", "a.patch", "a.ps1"):
+                self.assertIsNone(ve.Code().choose(ve.Editor(os.path.join(TMP, name)))[0], name)
+
+    def test_borrowed_colours_bring_no_server(self):
+        with mock.patch.object(ve, "read_extensions", lambda: ({"dart": "java", "mts": "javascript"}, {}, "", {})):
+            self.assertEqual(ve.served_as("/x/a.dart", "java"), "")
+            self.assertEqual(ve.served_as("/x/a.mts", "javascript"), "javascript")
+
+    def test_rustups_stand_in_is_not_a_server(self):
+        tmp = tempfile.mkdtemp(dir=TMP)
+        real = os.path.join(tmp, "toolchains", "stable", "bin")
+        os.makedirs(real)
+        found = os.path.join(tmp, "rust-analyzer")
+        with mock.patch.object(ve, "on_path", lambda name: found), mock.patch.dict(os.environ, {"RUSTUP_HOME": tmp}):
+            self.assertTrue(ve.rust_analyzer_here())
+            open(os.path.join(tmp, "rustup"), "w").close()
+            self.assertFalse(ve.rust_analyzer_here())
+            open(os.path.join(real, "rust-analyzer"), "w").close()
+            self.assertTrue(ve.rust_analyzer_here())
+
     def test_a_drawn_row_with_a_box_over_it(self):
         row = ve.sgr("31") + "abcdef" + ve.OFF
         self.assertEqual(plain(ve.splice(row, 2, "XY", 2)), "abXYef")
@@ -1199,12 +1290,12 @@ class Settings(unittest.TestCase):
         for line in options:
             self.assertTrue(editor("a").set_option(line.split()[1]), line)
         self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run ", "# lsp "))))
-        self.assertEqual(ve.read_extensions(), ({"php": "c"}, {"php": "php"}, "", {"php": "intelephense --stdio"}))
+        self.assertEqual(ve.read_extensions(), ({"dart": "java"}, {"dart": "dart"}, "", {"dart": "dart language-server"}))
 
     def test_an_extension_gets_a_language(self):
-        path = os.path.join(TMP, "a.PHP")
+        path = os.path.join(TMP, "a.DART")
         self.assertEqual(ve.Editor(path).lang.name, "text")
-        self.keep("wrap\next .php = c   # near enough\next txt=markdown\n")
+        self.keep("wrap\next .dart = c   # near enough\next txt=markdown\n")
         self.assertEqual(ve.Editor(path).lang.name, "c")
         self.assertEqual(ve.Editor(os.path.join(TMP, "a.txt")).lang.name, "markdown")
         self.assertEqual(ve.Editor(os.path.join(TMP, "a.py")).lang.name, "python")
@@ -1217,7 +1308,7 @@ class Settings(unittest.TestCase):
             self.assertEqual(ve.runner("/x/a.lua")[0], ["/bin/lua", "/x/a.lua", "--last"])
             self.assertEqual(ve.runner("/x/a.py")[0], ["/bin/python3.12", "/x/a.py"])
             self.assertIn("gone", ve.runner("/x/a.x")[1])
-            self.assertIn("run rb = COMMAND", ve.runner("/x/a.rb")[1])
+            self.assertIn("run pl = COMMAND", ve.runner("/x/a.pl")[1])
 
     def test_an_extension_gets_a_server(self):
         self.keep("lsp php = mine --stdio\nlsp py = off\nnolsp\n")
@@ -1233,7 +1324,7 @@ class Settings(unittest.TestCase):
         self.assertEqual((ed.use_lsp, ed.msg[0]), (True, ""))
 
     def test_an_extension_line_that_is_wrong_is_named(self):
-        for line, said in (("ext php = klingon", "no language klingon"), ("ext php", "ext php = c"), ("run php =", "run php = php")):
+        for line, said in (("ext php = klingon", "no language klingon"), ("ext php", "ext dart = java"), ("run php =", "run dart = dart")):
             self.keep(line + "\nrnu\n")
             ed = editor("a")
             ed.load_settings()
