@@ -1424,6 +1424,19 @@ class Settings(unittest.TestCase):
         self.assertEqual(ve.read_extensions(), ({"dart": "java"}, {"dart": "dart"}, "", {"dart": "dart language-server"},
                                                 {"sql": "sql-formatter -l postgresql"}))
 
+    def test_the_hash_taken_off_is_all_it_needs(self):
+        for line in ve.SETTINGS_START.split("\n#\n")[0].split("\n")[1:]:
+            self.keep(ve.SETTINGS_START.replace(line, line[1:]))        # (the space after it still there)
+            self.assertEqual(ve.read_settings(), [line.split()[1]])
+            ed = editor("a")
+            ed.msg = ("", "")
+            ed.load_settings()
+            self.assertEqual(ed.msg[0], "", line)
+
+    def test_a_remark_after_a_setting(self):
+        self.keep("wrap  rnu\nset ts=2\tnarrow\nnu    all my files\nnolist wrp\n")
+        self.assertEqual(ve.read_settings(), ["wrap", "rnu", "ts=2", "nu", "nolist", "wrp"])
+
     def test_an_extension_gets_a_language(self):
         path = os.path.join(TMP, "a.DART")
         self.assertEqual(ve.Editor(path).lang.name, "text")

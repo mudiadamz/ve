@@ -1077,8 +1077,21 @@ def settings_lines():
 def read_settings():
     """The settings kept for every file: ["wrap", "ts=2"]. A "set" before
     one, as in a .vimrc, is fine."""
-    words = " ".join(line for line in settings_lines() if line == "lsp" or not EXT_LINE.match(line)).split()
+    words = []
+    for line in settings_lines():
+        if line != "lsp" and EXT_LINE.match(line):
+            continue
+        # "wrap      long lines wrapped at a word": what stands after a gap is
+        # a remark, unless it is all settings (ve's own file is written so)
+        first, *rest = re.split(r"\s{2,}|\t", line, maxsplit=1)
+        words += first.split()
+        if rest and all(is_setting(w) for w in rest[0].split()):
+            words += rest[0].split()
     return [w for w in words if w != "set"]
+
+
+def is_setting(word):
+    return word in SETTINGS or bool(re.match(r"(ts|tabstop|sw|shiftwidth)=\d+$", word))
 
 
 def read_extensions():
