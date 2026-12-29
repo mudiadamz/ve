@@ -766,6 +766,108 @@ class Screen(unittest.TestCase):
         self.assertTrue(ed.top <= ed.r < ed.top + ed.text_rows())
 
 
+class Running(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=TMP)
+        self.here = {"python", "python3", "node", "pwsh", "sh", "bash", "go", "java", "cargo"}
+        patch = mock.patch.object(ve.shutil, "which", lambda name, *a, **kw: "/bin/" + name if name in self.here else None)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def open(self, name, text_="x\n"):
+        path = os.path.join(self.tmp, name)
+        with open(path, "w") as f:
+            f.write(text_)
+        return ve.Editor(path)
+
+    def test_run_saves_and_runs_by_the_language(self):
+        ed = typed(self.open("a.js"), "x:run one two<enter>")
+        self.assertEqual(ed.to_run, (["/bin/node", ed.path, "one", "two"], "node a.js one two", self.tmp))
+        self.assertFalse(ed.modified)
+
+    def test_each_language(self):
+        for name, tool in (("a.py", "python"), ("a.ps1", "pwsh"), ("a.go", "go"), ("A.java", "java")):
+            cmd, why = ve.runner(os.path.join(self.tmp, name))
+            self.assertIn(tool, os.path.basename(cmd[0]), why)
+            self.assertEqual(os.path.basename(cmd[-1]), name)
+
+    def test_shell(self):
+        with mock.patch.object(ve, "WINDOWS", False):
+            self.assertEqual(ve.runner("/x/a.sh")[0], ["/bin/bash", "/x/a.sh"])
+            self.assertEqual(ve.runner("/x/a.sh", "#!/bin/sh")[0], ["/bin/sh", "/x/a.sh"])
+        with mock.patch.object(ve, "WINDOWS", True), mock.patch.object(ve, "git_bash", lambda: None):
+            self.assertIn("Git for Windows", ve.runner("/x/a.sh")[1])
+
+    def test_rust_wants_a_cargo_project(self):
+        ed = self.open("main.rs")
+        self.assertIsNone(ve.runner(ed.path)[0])
+        self.open("Cargo.toml")
+        self.assertEqual(ve.runner(ed.path)[0], ["/bin/cargo", "run"])
+
+    def test_what_it_cannot_run_is_said_and_not_saved(self):
+        for name, said in (("a.css", ":!command"), ("a.tsx", "tsx or bun")):
+            ed = typed(self.open(name), "x:run<enter>")
+            self.assertIsNone(ed.to_run)
+            self.assertIn(said, ed.msg[0])
+            self.assertTrue(ed.modified)
+
+    def test_a_page_without_a_name(self):
+        ed = editor("print(1)", ":run<enter>")
+        self.assertIsNone(ed.to_run)
+        self.assertIn("no name", ed.msg[0])
+
+    def test_a_file_changed_on_disk_is_not_saved_over_to_run_it(self):
+        ed = self.open("a.py")
+        os.utime(ed.path, (1, 1))
+        typed(ed, "x:run<enter>")
+        self.assertIsNone(ed.to_run)
+        self.assertIn("changed on disk", ed.msg[0])
+
+    def test_a_command_with_the_file_in_it(self):
+        ed = self.open("a b.txt")
+        typed(ed, ":!git diff %<enter>")
+        cmd, shown, folder = ed.to_run
+        self.assertEqual(shown, "git diff " + ve.quoted(ed.path))
+        self.assertIn(shown, cmd[-1])
+        self.assertEqual(folder, self.tmp)
+
+    def test_only_a_percent_on_its_own_is_the_file(self):
+        ed = typed(self.open("a.txt"), ":!echo %PATH% 50% a%b<enter>")
+        self.assertEqual(ed.to_run[1], "echo %PATH% 50% a%b")
+
+    def test_a_range_or_nothing_runs_nothing(self):
+        for keys in ("V:!sort<enter>", ":!<enter>"):
+            ed = typed(self.open("a.txt"), keys)
+            self.assertIsNone(ed.to_run)
+            self.assertEqual(ed.msg[1], "error")
+
+    def test_a_file_the_command_changed_is_loaded_again(self):
+        ed = self.open("a.txt")
+        with open(ed.path, "w") as f:
+            f.write("formatted\n")
+        os.utime(ed.path, (1, 1))
+        ed.ran(0)
+        self.assertEqual(text(ed), "formatted")
+
+    def test_but_never_over_unsaved_work(self):
+        ed = typed(self.open("a.txt", "one\n"), "x")
+        os.utime(ed.path, (1, 1))
+        ed.ran(0)
+        self.assertEqual(text(ed), "ne")
+        self.assertIn(":e!", ed.msg[0])
+
+    def test_how_it_ended(self):
+        ed = self.open("a.txt")
+        ed.ran(3)
+        self.assertEqual(ed.msg, ("the command ended with 3", "error"))
+        ed.ran(0xC000013A)
+        self.assertEqual(ed.msg, ("the command stopped", "warn"))
+
+    def test_hints(self):
+        self.assertEqual([k for k, _ in editor("x", ":!git").ex_hints()], ["!command"])
+        self.assertIn("run [words]", [k for k, _ in editor("x", ":").ex_hints()])
+
+
 class LongFiles(unittest.TestCase):
     """A jump in a wrapped file measures the lines near the cursor only."""
 

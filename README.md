@@ -52,6 +52,12 @@ ve script.py:120    open it at line 120
 | `:q` | leave (`:q!` throws your changes away) |
 | `?` | every key |
 
+## Run your code
+
+- `:run` saves the file and runs it: Python, JavaScript, TypeScript, PowerShell, shell, Java, Go, and Rust with cargo. `:run a b` gives it words.
+- `:!git diff %` runs any command. `%` is the file you are in. On Windows the command is PowerShell's.
+- Both run in the file's folder, with the whole terminal. `ctrl-c` stops the program, not ve. Any key brings the text back.
+
 ## Settings
 
 `:settings` opens your settings: take the `#` off a line, then `:w`. They hold for every file.

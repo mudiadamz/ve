@@ -46,6 +46,11 @@ at all (written beside it, then put in its place), with its line endings
 changed on disk since it was opened is not saved over without :w!. If
 ve itself trips over a bug, it says so and your text stays as it was.
 
+:run saves the file and runs it (Python, JavaScript, TypeScript, PowerShell,
+shell, Java, Go, Rust with cargo): it has the whole terminal, and any key
+after it brings the text back. :!command runs any command so, % in it the
+file's name. Both run in the file's folder.
+
 Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
 a line: :settings opens it.
 
@@ -55,7 +60,9 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -65,7 +72,7 @@ import time
 import traceback
 import unicodedata
 
-VERSION = "1.0.1"
+VERSION = "1.1.0"
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 E = "\033"
@@ -799,6 +806,8 @@ OP_NAMES = {"d": "delete", "c": "change", "y": "copy", ">": "indent", "<": "unin
 EX_HELP = [
     ("w", "w [file]", "save (as file)"), ("q", "q", "leave"), ("q!", "q!", "leave, throwing away changes"),
     ("wq", "wq", "save and leave"), ("x", "x", "save if changed, and leave"),
+    ("run", "run [words]", "save, and run this file (the words go to it)"),
+    ("!", "!command", "run a command (% is this file)"),
     ("e", "e file", "open another file"), ("e!", "e!", "load this file again, throwing away changes"),
     ("s", "s/this/that/g", "replace (% before s: in the whole file; i: any case)"),
     ("%s", "%s/this/that/g", "replace in the whole file"), ("set", "set wrap · nowrap · nu · rnu · ts=4 · mouse",
@@ -862,6 +871,8 @@ KEYS = [
     ("Files", "ctrl-c", "leave (it asks first when something is not saved)"),
     ("Files", "ctrl-g", "the file's name, its size, where you are"),
     ("Commands", ":", "a command; the ones that start as typed show over it, tab completes"),
+    ("Commands", ":run", "save the file and run it, by its language; :run a b gives it a and b"),
+    ("Commands", ":!command", "run any command in the file's folder (% is the file): :!git diff %"),
     ("Commands", ":12  :$", "go to line 12, the last line"),
     ("Commands", ":s/a/b/g  :%s/a/b/g", "replace a with b on the line, in the file (\\1 and & in b)"),
     ("Commands", ":set wrap  nowrap", "long lines wrapped at a word, or running off the side"),
@@ -1019,6 +1030,85 @@ def copy_to_clipboard(text):
     threading.Thread(target=run, daemon=True).start()
 
 
+# ----------------------------------------------------- running things ---
+
+FILE_WORD = r"(?<![^\s\"'=])%(?![^\s\"'])"         # % on its own: not %PATH%, not 50%
+
+
+def git_bash():
+    """Git's sh for Windows. The bash in System32 is another thing: it
+    starts Linux, which does not know this file's name."""
+    git = shutil.which("git")
+    folder = os.path.dirname(git) if git else ""
+    for _ in range(3):
+        for name in ("bash.exe", "sh.exe"):
+            path = os.path.join(folder, "bin", name)
+            if folder and os.path.isfile(path):
+                return path
+        folder = os.path.dirname(folder)
+    return None
+
+
+def runner(path, first_line=""):
+    """(the command that runs this file, "") or (None, why not)."""
+    lang, ext = detect_lang(path, first_line), os.path.splitext(path)[1].lower()
+    if ext in (".ts", ".tsx", ".jsx"):
+        ways = (["tsx"], ["bun"], ["deno", "run"]) + ((["node"],) if ext == ".ts" else ())
+    elif lang == "rust":
+        folder = os.path.dirname(path)
+        while not os.path.isfile(os.path.join(folder, "Cargo.toml")):
+            if os.path.dirname(folder) == folder:
+                return None, "no Cargo.toml in the folders over it: :!command runs it your way"
+            folder = os.path.dirname(folder)
+        found = shutil.which("cargo")
+        return ([found, "run"], "") if found else (None, "it needs cargo, which is not here")
+    elif lang == "shell" and os.path.basename(path).lower() not in NAMES:
+        if WINDOWS:
+            found = git_bash()
+            return ([found, path], "") if found else (None, "it needs Git for Windows (its bash), which is not here")
+        ways = (["zsh"],) if ext == ".zsh" or "zsh" in first_line[:40] else (["bash"], ["sh"])
+        if first_line.startswith("#!") and "bash" not in first_line and "zsh" not in first_line:
+            ways = (["sh"],)
+    elif lang == "powershell" and ext in (".ps1", ""):
+        policy = ["-ExecutionPolicy", "Bypass"] if WINDOWS else []
+        ways = (["pwsh", "-NoProfile"] + policy + ["-File"], ["powershell", "-NoProfile"] + policy + ["-File"])
+    elif lang == "python":
+        ways = (["python"], ["py", "-3"], ["python3"]) if WINDOWS else (["python3"], ["python"])
+    elif lang == "javascript":
+        ways = (["node"], ["bun"], ["deno", "run"])
+    elif lang == "go":
+        ways = (["go", "run"],)
+    elif ext == ".java":
+        ways = (["java"],)
+    else:
+        return None, "no way known to run this file: :!command runs it your way"
+    for way in ways:
+        found = shutil.which(way[0])
+        if found:
+            return [found] + way[1:] + [path], ""
+    return None, "it needs %s, which is not here" % " or ".join(way[0] for way in ways)
+
+
+def tool_name(path):
+    name = os.path.basename(path)
+    return os.path.splitext(name)[0] if WINDOWS else name
+
+
+def quoted(path):
+    """A path as one word of the shell's."""
+    if WINDOWS:
+        return path if re.fullmatch(r"[\w:\\/.-]+", path) else "'" + path.replace("'", "''") + "'"
+    return shlex.quote(path)
+
+
+def shell_command(words):
+    """A command line as a person types it, for the shell of this computer."""
+    if WINDOWS:
+        found = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        return [found, "-NoProfile", "-Command", words + "\nif ($LASTEXITCODE) { exit $LASTEXITCODE }"]
+    return [os.environ.get("SHELL") or "/bin/sh", "-c", words]
+
+
 def detect_indent(lines):
     """The file's indentation: a tab, or so many spaces (4 when it cannot tell)."""
     tabs = spaces = 0
@@ -1093,6 +1183,7 @@ class Editor:
         self.indent = detect_indent(self.lines)
         self.hl_states, self.hl_valid = [None], 0
         self.quit = False
+        self.to_run = None              # (command, how it is shown, its folder): for run() to do
         self.last_key_at = 0.0
         self.flash = None               # (range, until): what was copied, lit a moment
         self.help_top = None            # the ? screen's place, when it is open
@@ -2557,8 +2648,10 @@ class Editor:
         if name.startswith("set") and " " in text:
             arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
             return [(s, "") for s in SETTINGS if s.startswith(arg)][:12]
+        if text.startswith("!"):
+            return [(usage, what) for key, usage, what in EX_HELP if key == "!"]
         return [(usage, what) for key, usage, what in EX_HELP
-                if not name or key.startswith(name) or (key == "NUMBER" and not name)][:10]
+                if not name or key.startswith(name) or (key == "NUMBER" and not name)][:20]
 
     def complete(self):
         text = self.line_text
@@ -2641,6 +2734,12 @@ class Editor:
             self.say("not a command: %s · :help lists them" % rest, "error")
             return
         name, arg = cmd.group(1), cmd.group(2).strip()
+        if name == "!":
+            if rng:
+                self.say("a command cannot take lines of the text: :!command, without a range", "error")
+            else:
+                self.run_command(arg)
+            return
         bang = name.endswith("!")
         base = name.rstrip("!")
         if base in ("w", "write", "saveas"):
@@ -2661,6 +2760,8 @@ class Editor:
             self.hl_search = False
         elif base in ("set", "se"):
             self.set_option(arg)
+        elif base == "run":
+            self.run_file(arg)
         elif base == "settings":
             self.edit_settings(bang)
         elif base in ("h", "help", "keys"):
@@ -2769,6 +2870,62 @@ class Editor:
             "on" if self.wrap else "off", "relative" if self.relative else "on" if self.number else "off",
             self.ts, "tab" if self.indent == "\t" else "%d spaces" % len(self.indent)))
         return True
+
+    def folder(self):
+        return os.path.dirname(self.path) if self.path else os.getcwd()
+
+    def run_file(self, words):
+        """:run - the file saved, then run by its language."""
+        if not self.path:
+            self.say("no name yet: :w NAME saves it as NAME, then :run", "error")
+            return
+        try:
+            words = shlex.split(words, posix=not WINDOWS)
+        except ValueError:
+            self.say("a quote is not closed: %s" % words, "error")
+            return
+        if WINDOWS:
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in "\"'" else w for w in words]
+        cmd, why = runner(self.path, self.lines[0])
+        if not cmd:
+            self.say(why, "error")
+            return
+        if (self.modified or not os.path.exists(self.path)) and not self.write():
+            return                                  # (write said why)
+        shown = " ".join([tool_name(cmd[0])] + [os.path.basename(x) if x == self.path else x for x in cmd[1:]] + words)
+        self.to_run = (cmd + words, shown, self.folder())
+
+    def run_command(self, words):
+        """:!words - a command line for the shell."""
+        if not words:
+            self.say("what to run? :!git status, say", "error")
+            return
+        if re.search(FILE_WORD, words):
+            if not self.path:
+                self.say("% is this file's name, and it has none yet: :w NAME", "error")
+                return
+            words = re.sub(FILE_WORD, lambda m: quoted(self.path), words)
+        self.to_run = (shell_command(words), words, self.folder())
+        if self.modified:
+            self.say("not saved yet: the command saw the file as it is on disk", "warn")
+
+    def ran(self, code):
+        """Back from a command: whether it did well, and whether it changed the file."""
+        self.to_run = None
+        if self.path and self.mtime and os.path.exists(self.path):
+            try:
+                changed = abs(os.path.getmtime(self.path) - self.mtime) > 0.001
+            except OSError:
+                changed = False
+            if changed and not self.modified:       # (a formatter, say)
+                self.edit("", True)
+                self.say("%s was changed by the command: loaded again" % os.path.basename(self.path))
+                return
+            if changed:
+                self.say("the file was changed on disk: :e! loads it, :w! saves over it", "warn")
+                return
+        if code:
+            self.say("the command " + ending(code), "warn" if ending(code) == "stopped" else "error")
 
     def edit_settings(self, force):
         path = settings_file()
@@ -3563,6 +3720,7 @@ def run(ed):
         out.reconfigure(encoding="utf-8", errors="replace")
     except (AttributeError, ValueError):
         pass
+    hand_back = OFF + "%s" + E + "[?2004l" + E + "[0 q" + E + "[?25h" + E + "[?1049l"
     modes_on = E + "[?1049h" + E + "[?2004h"
     mouse_on = (E + "[?1000h" + E + "[?1002h" + E + "[?1006h") if not WINDOWS else E + "[?1007h"
     mouse_off = (E + "[?1006l" + E + "[?1002l" + E + "[?1000l") if not WINDOWS else E + "[?1007l"
@@ -3612,13 +3770,59 @@ def run(ed):
                     log_error()
                     ed.say("ve tripped over a bug (%s: %s) - your text is as it was; :w saves it" % (
                         type(exc).__name__, exc), "error")
-                if ed.quit:
+                if ed.quit or ed.to_run:
                     break
+            if ed.to_run:
+                keep_place(ed.path, ed.r, ed.c)
+                out.write(hand_back % mouse_off + ui("dim", ed.to_run[2]) + "\n" + ui("key", "$ ") + ui("name", ed.to_run[1]) + "\n")
+                out.flush()
+                term.close()                        # (after: closed, Windows' console may draw no colours)
+                code = run_outside(ed.to_run)
+                term = WindowsTerm() if WINDOWS else PosixTerm()
+                wait_for_key(term, out, code)
+                out.write(modes_on + (mouse_on if ed.mouse else ""))
+                out.flush()
+                last = []
+                ed.ran(code)
     finally:
         keep_place(ed.path, ed.r, ed.c)
-        out.write(OFF + mouse_off + E + "[?2004l" + E + "[0 q" + E + "[?25h" + E + "[?1049l")
+        out.write(hand_back % mouse_off)
         out.flush()
         term.close()
+
+
+def ending(code):
+    """How a command ended, in words; "" when it did well."""
+    if code in (0xC000013A, 130, -signal.SIGINT):       # (Windows, a shell, a signal)
+        return "stopped"
+    return "ended with %s" % code if code else ""
+
+
+def run_outside(job):
+    """A command with the terminal to itself; its exit code, or what is
+    wrong in words. ctrl-c is the command's: ve does not stop on it."""
+    cmd, _, folder = job
+    old = None
+    try:
+        old = signal.signal(signal.SIGINT, lambda *_: None)
+        return subprocess.call(cmd, cwd=folder)
+    except OSError as exc:
+        return exc.strerror or str(exc)
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGINT, old)
+
+
+def wait_for_key(term, out, code):
+    """What the command wrote stays till a key; keys typed while it ran do not count."""
+    while term.get(0):
+        pass
+    how = ui("error", ending(code)) if code else ui("info", "done")
+    out.write(OFF + "\n" + how + ui("dim", " · any key: back to ve") + " ")
+    out.flush()
+    while not term.get(0.25):
+        pass
+    out.write("\n")
 
 
 def log_error():
