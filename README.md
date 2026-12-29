@@ -15,6 +15,24 @@ Never used Vim? `ve --tutor` teaches the keys in five minutes, and this shows wh
 
 ![What can follow d, shown over the text](https://raw.githubusercontent.com/mudiadamz/ve/main/docs/waiting.png)
 
+## Why not just Vim?
+
+Vim and Neovim are great, and ve keeps their keys. But:
+
+- **They are too complex.** To get colours, suggestions, errors and key hints the way you want them, you pick plugins, a plugin manager and a config to hold them together. In ve they are there from the start; a language server is one install.
+- **ve is easier to make your own.** Settings are plain lines, not a language to learn:
+
+  ```
+  wrap
+  ts=2
+  run php = php
+  lsp php = intelephense --stdio
+  ```
+
+  Want more than that? The whole editor is one Python file, `ve.py`: change it, start ve again, done.
+
+Stay with Vim or Neovim if you need splits, macros, several files at once or a plugin you cannot do without: ve has none of those.
+
 ## Install
 
 Needs Python 3.8 or newer.
