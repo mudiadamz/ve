@@ -22,7 +22,8 @@ Someone who has never seen ve can install it, learn it and trust it with a file.
 - [x] Other extensions: `ext php = c`, `run php = php` in the settings (1.2.0)
 - [x] Language servers: problems, `K`, `gd`, suggestions (1.3.0)
 - [x] Kotlin, C#, PHP, Ruby and Lua; `:run` for C and C++ too; a language server for nearly every language
-- [ ] Language servers: rename, every use of a name, format, quick fixes
+- [x] Formatters: `:format`, and `format` in the settings for each save
+- [ ] Language servers: rename, every use of a name, quick fixes
 - [ ] Mouse clicks and drags on Windows
 - [ ] Paste from the system clipboard with `p` (copying to it works already)
 - [ ] Unsaved text kept when the terminal is closed or the PC stops

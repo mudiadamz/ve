@@ -131,6 +131,24 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 - ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (its `node_modules`, or the build files of Rust, Java, Kotlin, C# and Ruby), as it does in other editors. For projects you do not trust: `nolsp`.
 - Taking a suggestion writes the word only; it adds no imports.
 
+## Formatting
+
+`:format` puts the file in order with the formatter of its language. To have it at each save, take the `#` off `format` in `:settings`.
+
+| For | Formatter, from your PATH |
+| --- | --- |
+| Python | ruff, or black |
+| JavaScript, TypeScript, Vue, HTML, CSS, JSON, YAML, Markdown | prettier |
+| Go, Rust | gofmt, rustfmt |
+| C, C++ | clang-format |
+| Java, Kotlin | google-java-format or clang-format, ktfmt |
+| Shell, Lua, TOML | shfmt, stylua, taplo |
+
+- Another one: `fmt sql = sql-formatter -l postgresql` in `:settings`. It gets the text and gives it back in order; a `%` in it is the file's name. `fmt py = off` turns one off.
+- One change: `u` takes it back.
+- Text it cannot read (a bracket not closed, say) is saved as it is, and ve says why. A formatter has 5 seconds.
+- A formatter reads the project's own settings, and prettier's can be a program: no `format` for projects you do not trust.
+
 ## Settings
 
 `:settings` opens your settings: take the `#` off a line, then `:w`. They hold for every file.
@@ -143,6 +161,7 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 | `ts=4` | how wide a tab is |
 | `sw=4` | spaces for one indentation, in a file that has none yet |
 | `list` / `nolist` | spaces at a line's end shown as dots |
+| `format` / `noformat` | the formatter at each save, or never |
 | `mouse` / `nomouse` | the mouse for ve, or left to the terminal |
 
 ### Other file extensions
@@ -154,6 +173,7 @@ ext dart = java                    .dart files get the colours of Java
 run dart = dart                    what :run does with them; the file goes on the end
 run lua = lua % -v                 or where a % stands
 lsp dart = dart language-server    their language server
+fmt sql = sql-formatter            their formatter, at each save
 ```
 
 Languages for `ext`: python, javascript, json, shell, powershell, java, kotlin, c, csharp, rust, go, php, ruby, lua, css, yaml, ini, sql, markdown, html, diff, text.

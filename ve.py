@@ -58,6 +58,10 @@ the cursor, gd goes to where it is defined and ctrl-o back, and suggestions
 show as you type: tab picks one, enter takes it. "lsp dart = COMMAND" in the
 settings names another one; "nolsp" there turns them off.
 
+:format puts the file in order with its language's formatter, when that is on
+PATH (ruff, prettier, gofmt, rustfmt, clang-format ...). "format" in the
+settings does it at each save; "fmt dart = dart format" names another one.
+
 Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
 a line: :settings opens it. There you also say what ve does with an
 extension it does not know: "ext dart = java" colours .dart files as Java,
@@ -65,6 +69,7 @@ and "run dart = dart" is what :run does with them.
 
 ? in ve: every key. Needs Python 3.8+, nothing else; Windows, macOS, Linux.
 """
+import difflib
 import itertools
 import json
 import os
@@ -888,13 +893,14 @@ EX_HELP = [
                                                              "a setting"),
     ("settings", "settings", "the settings kept for every file"),
     ("lsp", "lsp", "the language server of this file, and how it is"),
+    ("format", "format", "put the file in order with its formatter (:set format: at each save)"),
     ("noh", "noh", "stop lighting what was searched"), ("sort", "sort", "sort the lines (or the selected ones)"),
     ("d", "d", "delete the line (or the selected ones)"), ("help", "help [word]", "every key, or those about a word"),
     ("NUMBER", "12", "go to line 12 ($ the last)"),
 ]
 SETTINGS = ("wrap", "nowrap", "number", "nonumber", "nu", "nonu", "relativenumber", "norelativenumber", "rnu",
             "nornu", "mouse", "nomouse", "list", "nolist", "ts=", "tabstop=", "sw=", "shiftwidth=",
-            "lsp", "nolsp")
+            "lsp", "nolsp", "format", "noformat")
 
 # Every key, for ? (grouped; a key's group name once, over its keys).
 # The ? list. Short, so that it stands in columns: a key up to 15 wide, what
@@ -962,11 +968,13 @@ KEYS = [
     ("Commands", ":12  :$", "go to line 12, the last line"),
     ("Commands", ":s/a/b/g", "replace a with b on the line"),
     ("Commands", ":%s/a/b/g", "replace a with b in the file"),
+    ("Commands", ":format", "put the file in order (its formatter)"),
     ("Commands", ":sort  :d", "sort the lines, delete them"),
     ("Commands", ":noh", "stop lighting the matches"),
     ("Settings", ":set wrap", "wrap long lines (nowrap: do not)"),
     ("Settings", ":set nu  rnu", "line numbers, counted from here"),
     ("Settings", ":set ts=4", "tab width"),
+    ("Settings", ":set format", "the formatter runs at each save"),
     ("Settings", ":settings", "settings kept for every file"),
     ("Settings", "ext dart = java", "there: .dart in the colours of Java"),
     ("Settings", "run dart = dart", "there: what :run does with .dart"),
@@ -1030,6 +1038,7 @@ SETTINGS_START = """\
 # nolist    spaces at a line's end not shown as dots
 # nomouse   the mouse left to the terminal
 # nolsp     no language servers (problems, K, gd, suggestions)
+# format    the file put in order by its formatter at each save
 # ts=8      how wide a tab is (4 when not set)
 # sw=2      spaces for one indentation, in a file that has none yet
 #
@@ -1039,6 +1048,9 @@ SETTINGS_START = """\
 # run dart = dart
 # Its language server, from PATH ("off" for none).
 # lsp dart = dart language-server
+# Its formatter: the text goes in, the text in order comes out ("off" for
+# none). Named here, it runs at each save without the format line too.
+# fmt sql = sql-formatter -l postgresql
 """
 
 
@@ -1050,7 +1062,7 @@ def settings_file():
     return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.txt")
 
 
-EXT_LINE = re.compile(r"(ext|run|lsp)\b(?!-)(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
+EXT_LINE = re.compile(r"(ext|run|lsp|fmt)\b(?!-)(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
 
 
 def settings_lines():
@@ -1072,24 +1084,28 @@ def read_settings():
 def read_extensions():
     """What the settings say of extensions: ({"dart": "java"} their language,
     {"dart": "dart run"} what runs them, what is wrong with a line or "",
-    {"dart": "dart language-server"} their server)."""
-    langs, runs, wrong, servers = {}, {}, "", {}
+    {"dart": "dart language-server"} their server, {"sql": "sql-formatter"}
+    their formatter)."""
+    langs, runs, wrong, servers, formatters = {}, {}, "", {}, {}
     for line in settings_lines():
         m = EXT_LINE.match(line)
         if not m or line == "lsp":                  # (lsp alone: the setting, on)
             continue
         kind, ext, value = m.groups()
         if not ext:
-            wrong = "%s: write it as %s" % (line, {"ext": "ext dart = java", "run": "run dart = dart"}.get(kind, "lsp dart = COMMAND"))
+            wrong = "%s: write it as %s" % (line, {"ext": "ext dart = java", "run": "run dart = dart"}.get(
+                kind, kind + " dart = COMMAND"))
         elif kind == "run":
             runs[ext.lower()] = value
         elif kind == "lsp":
             servers[ext.lower()] = value
+        elif kind == "fmt":
+            formatters[ext.lower()] = value
         elif value.lower() in LANGS:
             langs[ext.lower()] = value.lower()
         else:
             wrong = "%s: no language %s (there are %s)" % (line, value, " ".join(sorted(LANGS)))
-    return langs, runs, wrong, servers
+    return langs, runs, wrong, servers, formatters
 
 
 def ext_of(path):
@@ -1462,6 +1478,96 @@ def language_id(path, lang):
         kind = served_as(path, lang) or lang
         return "shellscript" if kind == "shell" else kind
     return LANGUAGE_IDS.get(ext, ext)
+
+
+# What puts a language's text in order: the text goes in, what comes out is
+# the text (% is the file's name, for the settings it finds beside it).
+PRETTIER = (["prettier", "--stdin-filepath", "%"],)
+FORMATTERS = {
+    "python": (["ruff", "format", "--stdin-filename", "%", "-"], ["black", "-q", "--stdin-filename", "%", "-"]),
+    "javascript": PRETTIER, "html": PRETTIER, "css": PRETTIER, "json": PRETTIER, "yaml": PRETTIER, "markdown": PRETTIER,
+    "vue": PRETTIER,
+    "go": (["gofmt"],),
+    "rust": (["rustfmt", "--edition", "2021", "--emit", "stdout"],),
+    "c": (["clang-format", "--assume-filename", "%"],),
+    "java": (["google-java-format", "-"], ["clang-format", "--assume-filename", "%"]),
+    "kotlin": (["ktfmt", "-"],),
+    "shell": (["shfmt", "--filename", "%"],),
+    "lua": (["stylua", "--stdin-filepath", "%", "-"],),
+    "toml": (["taplo", "fmt", "-"],),
+}
+FORMAT_SECONDS = 5                  # ve stands still for it: not longer
+
+
+def formatter(path, lang):
+    """(the command that puts this file in order, its name) or (None, why not)."""
+    ext = ext_of(path)
+    own = read_extensions()[4].get(ext)
+    if own == "off":
+        return None, "your settings turn it off for .%s files" % ext
+    kind = served_as(path, lang) or ext
+    if own:
+        try:
+            ways = (unquoted(shlex.split(own, posix=not WINDOWS)),)
+        except ValueError:
+            return None, "your settings: a quote is not closed: %s" % own
+    else:
+        ways = FORMATTERS.get(kind, ())
+    for words in ways:
+        cmd = server_command(words)
+        if cmd:
+            return [path if w == "%" else w for w in cmd], tool_name(words[0])
+    if ways:
+        return None, "%s is not on PATH" % " or ".join(w[0] for w in ways)
+    return None, "no formatter for .%s files: put  fmt %s = COMMAND  in :settings" % (ext, ext) if ext else "no formatter for this file"
+
+
+def formatted(cmd, lines, folder):
+    """(the lines in order, whether a newline ends them, "") or (None, None, what went wrong)."""
+    text = "\n".join(lines) + "\n"
+    try:
+        got = subprocess.run(cmd, input=text.encode("utf-8"), cwd=folder if os.path.isdir(folder) else None,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=FORMAT_SECONDS, check=False,
+                             **({"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}))
+        out = got.stdout.decode("utf-8").replace("\r\n", "\n")
+    except subprocess.TimeoutExpired:
+        return None, None, "it took over %d seconds" % FORMAT_SECONDS
+    except UnicodeError:
+        return None, None, "the text is not UTF-8"
+    except OSError as exc:
+        return None, None, exc.strerror or str(exc)
+    if got.returncode or (not out.strip() and text.strip()):
+        said = re.sub(r"\x1b\[[0-9;]*m", "", got.stderr.decode("utf-8", "replace")).split("\n")
+        said = ["".join(ch for ch in x.replace(folder + os.sep, "") if ch.isprintable()).strip() for x in said]
+        return None, None, next((x for x in said if x), "it gave nothing back" if not got.returncode else ending(got.returncode))
+    ends = out.endswith("\n")
+    return (out[:-1] if ends else out).split("\n"), ends, ""
+
+
+def moved_to(old, new, r, c):
+    """Where the cursor at (r, c) of the old lines is in the new ones."""
+    a = 0
+    while a < min(len(old), len(new)) and old[a] == new[a]:
+        a += 1
+    if r < a:
+        return r, c
+    b = 0
+    while b < min(len(old), len(new)) - a and old[-1 - b] == new[-1 - b]:
+        b += 1
+    if r >= len(old) - b:
+        return r + len(new) - len(old), c
+    strip = lambda lines: ["".join(x.split()) for x in lines]       # noqa: E731
+    row = min(r, len(new) - 1)
+    for tag, i, i2, j, j2 in difflib.SequenceMatcher(None, strip(old[a:len(old) - b]), strip(new[a:len(new) - b])).get_opcodes():
+        if i <= r - a < i2:
+            row = min(a + j + (r - a - i if tag == "equal" else min(r - a - i, max(0, j2 - j - 1))), len(new) - 1)
+            break
+    # in the line: behind as many characters, spaces not counted
+    before, col, line = len("".join(old[r][:c].split())), 0, new[row]
+    while col < len(line) and (before or line[col].isspace()):
+        before -= not line[col].isspace()
+        col += 1
+    return row, col
 
 
 def find_tsserver(path):
@@ -1951,6 +2057,7 @@ class Editor:
         self.number, self.relative, self.ts, self.list = True, False, 4, True
         self.mouse = True
         self.use_lsp = True
+        self.format = None              # at each save: True, False, or None: where the settings name one (fmt)
         self.code = None                # the language servers (Code), when run() gives them
         self.jumps = []                 # where gd left from
         self.menu, self.menu_asked = None, None         # what can be written here
@@ -3808,6 +3915,13 @@ class Editor:
             self.r = a
             self.adjusted = True
             self.apply("d", (a, 0, b, 0, True))
+        elif base in ("format", "fmt"):
+            before = self.version
+            how, wrong = self.put_in_order(self.path or "")
+            if wrong:
+                self.say("not formatted: " + how, "error")
+            else:
+                self.say("formatted (%s)" % how if self.version != before else "in order already (%s)" % how)
         elif base == "sort":
             a, b = rng or (0, len(self.lines) - 1)
             self.begin()
@@ -3902,8 +4016,10 @@ class Editor:
                 self.list = on
             elif name == "lsp":
                 self.use_lsp = on
+            elif name == "format":
+                self.format = on
             else:
-                self.say("not a setting: %s (wrap, nu, rnu, ts=4, sw=4, mouse, list, lsp)" % opt, "error")
+                self.say("not a setting: %s (wrap, nu, rnu, ts=4, sw=4, mouse, list, lsp, format)" % opt, "error")
                 return False
         self.say("wrap %s · numbers %s · tab %d · indent %s" % (
             "on" if self.wrap else "off", "relative" if self.relative else "on" if self.number else "off",
@@ -4016,6 +4132,36 @@ class Editor:
         self.say("%s · %d lines" % (self.display_name(), len(self.lines)))
         self.msg = trouble or self.msg
 
+    def put_in_order(self, path):
+        """The text through its formatter: (its name, False), or (why not, True).
+        One change, for u; the cursor stays on its word."""
+        lang = self.lang.name if self.lang.name != "text" else lang_of(path, self.lines[0])
+        cmd, how = formatter(path, lang)
+        if not cmd:
+            return how, True
+        lines, ends, wrong = formatted(cmd, self.lines, os.path.dirname(path))
+        if wrong:
+            return "%s: %s" % (how, wrong), True
+        if lines != self.lines:
+            inside = self.in_change
+            self.begin()
+            first = next((i for i, (a, b) in enumerate(zip(lines, self.lines)) if a != b), min(len(lines), len(self.lines)))
+            r, c = moved_to(self.lines, lines, self.r, self.c)
+            self.top = max(0, self.top + r - self.r)
+            self.lines, self.r, self.c, self.menu, self.anchor = lines, r, c, None, None
+            self.changed(first)
+            if any(x[:1] in (" ", "\t") and x.strip() for x in lines[:5000]):
+                self.indent = detect_indent(lines)
+            if self.mode in ("visual", "vline"):
+                self.mode = "normal"
+            if not inside:
+                self.end()
+            self.clamp()
+            self.set_want()
+        if ends != self.final:
+            self.final = ends
+        return how, False
+
     def write(self, path=None, force=False):
         """Save; True when it was."""
         target = os.path.abspath(os.path.join(os.path.dirname(self.path) if self.path else os.getcwd(),
@@ -4032,6 +4178,14 @@ class Editor:
                     return False
             except OSError:
                 pass
+        order = ""
+        if (same or not self.path) and (self.format or (self.format is None and
+                                                        read_extensions()[4].get(ext_of(target), "off") != "off")):
+            how, wrong = self.put_in_order(target)
+            if not wrong:
+                order = " · formatted (%s)" % how
+            elif not how.startswith(("no formatter for", "your settings turn")):
+                order = " · not formatted: " + how
         try:
             size = save_text(target, self.lines, self.eol, self.final, self.bom)
         except OSError as exc:
@@ -4045,7 +4199,8 @@ class Editor:
             if self.lang.name == "text":
                 self.lang = LANGS[lang_of(target, self.lines[0])]
                 self.hl_states, self.hl_valid = [None], 0
-        self.say("saved %s · %d lines · %s" % (os.path.basename(target), len(self.lines), human(size)))
+        self.say("saved %s · %d lines · %s" % (os.path.basename(target), len(self.lines), human(size)) + order,
+                 "warn" if "not formatted" in order else "info")
         if target == os.path.abspath(settings_file()):
             self.load_settings()
         return True

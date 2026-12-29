@@ -961,6 +961,102 @@ class Running(unittest.TestCase):
         self.assertIn("run [words]", [k for k, _ in editor("x", ":").ex_hints()])
 
 
+class Formatting(unittest.TestCase):
+    """Through a formatter made up here: it strips each line, and fails on BAD."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(dir=TMP)
+        self.tool = os.path.join(self.tmp, "tool.py")
+        with open(self.tool, "w") as f:
+            f.write("import sys\nt = sys.stdin.read()\nif 'BAD' in t: sys.exit('\\x1b[31mline 1: BAD')\n"
+                    "sys.stdout.write(''.join(x.strip() + '\\n' for x in t.split('\\n') if x.strip()))\n")
+        patch = mock.patch.object(ve, "formatter", lambda path, lang: ([sys.executable, self.tool], "tool"))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def open(self, text_, on=True):
+        path = os.path.join(self.tmp, "a.zz")
+        with open(path, "w", newline="") as f:
+            f.write(text_)
+        ed = ve.Editor(path)
+        ed.format = on
+        return ed
+
+    def saved(self, ed):
+        with open(ed.path, newline="") as f:
+            return f.read()
+
+    def test_each_save_when_it_is_on(self):
+        ed = typed(self.open("  a\r\n\r\n  bcd\r\n"), "jj$:w<enter>")
+        self.assertEqual(self.saved(ed), "a\r\nbcd\r\n")
+        self.assertEqual((ed.r, ed.c, ed.modified), (1, 2, False))
+        self.assertIn("formatted (tool)", ed.msg[0])
+        typed(ed, "u")
+        self.assertEqual(text(ed), "  a\n\n  bcd")
+        self.assertTrue(ed.modified)
+
+    def test_not_when_it_is_off(self):
+        for on in (None, False):
+            ed = typed(self.open("  a\n", on), ":w<enter>")
+            self.assertEqual(self.saved(ed), "  a\n")
+        typed(ed, ":format<enter>")
+        self.assertEqual((text(ed), ed.modified, ed.msg[0]), ("a", True, "formatted (tool)"))
+        self.assertIn("already", typed(ed, ":format<enter>").msg[0])
+
+    def test_a_formatter_of_your_own_runs_without_the_setting(self):
+        with mock.patch.object(ve, "read_extensions", lambda: ({}, {}, "", {}, {"zz": "tool"})):
+            self.assertEqual(self.saved(typed(self.open("  a\n", None), ":w<enter>")), "a\n")
+            self.assertEqual(self.saved(typed(self.open("  a\n", False), ":w<enter>")), "  a\n")
+
+    def test_what_it_cannot_read_is_saved_as_it_is(self):
+        ed = typed(self.open("  BAD\n"), "Ax<esc>:w<enter>")
+        self.assertEqual(self.saved(ed), "  BADx\n")
+        self.assertEqual(ed.msg[1], "warn")
+        self.assertIn("not formatted: tool: line 1: BAD", ed.msg[0])
+
+    def test_one_that_hangs_or_gives_nothing_changes_nothing(self):
+        for code, said in (("import time; time.sleep(9)", "took over"), ("", "gave nothing")):
+            with mock.patch.object(ve, "FORMAT_SECONDS", 0.5 if said == "took over" else 5):
+                lines, _, wrong = ve.formatted([sys.executable, "-c", code], ["a"], self.tmp)
+            self.assertIsNone(lines)
+            self.assertIn(said, wrong)
+
+    def test_saving_a_copy_leaves_the_text(self):
+        ed = typed(self.open("  a\n"), ":w copy.zz<enter>")
+        self.assertEqual(text(ed), "  a")
+
+    def test_while_writing(self):
+        ed = typed(self.open("  a\n"), "A b<ctrl-s>c<esc>")
+        self.assertEqual((text(ed), self.saved(ed)), ("a bc", "a b\n"))
+        self.assertEqual(text(typed(ed, "u")), "  a")
+
+    def test_the_cursor_stays_on_its_word(self):
+        self.assertEqual(ve.moved_to(["x=1", "if a:", "  b(c,d)"], ["x = 1", "", "if a:", "    b(c, d)"], 2, 6), (3, 9))
+        self.assertEqual(ve.moved_to(["a", " b", "c"], ["a", "b", "", "c"], 2, 0), (3, 0))
+        self.assertEqual(ve.moved_to(["", "", "a"], ["a"], 0, 0), (0, 0))
+
+
+class Formatters(unittest.TestCase):
+    def test_which_one(self):
+        with mock.patch.object(ve, "on_path", lambda name: "/bin/" + name if name != "ruff" else None):
+            for name, lang, tool in (("a.py", "python", "black"), ("a.ts", "javascript", "prettier"), ("a.vue", "html", "prettier"),
+                                     ("a.toml", "ini", "taplo"), ("a.go", "go", "gofmt")):
+                cmd, how = ve.formatter("/x/" + name, lang)
+                self.assertEqual((cmd[0], how), ("/bin/" + tool, tool))
+                self.assertNotIn("%", cmd)
+            for name, lang in (("Makefile", "shell"), ("a.ini", "ini"), ("a.svg", "html"), ("a.txt", "text")):
+                self.assertIsNone(ve.formatter("/x/" + name, lang)[0], name)
+        with mock.patch.object(ve, "on_path", lambda name: None):
+            self.assertIn("ruff or black is not on PATH", ve.formatter("/x/a.py", "python")[1])
+
+    def test_your_own(self):
+        own = {"sql": "mine -f %", "py": "off"}
+        with mock.patch.object(ve, "on_path", lambda name: "/bin/" + name), \
+                mock.patch.object(ve, "read_extensions", lambda: ({}, {}, "", {}, own)):
+            self.assertEqual(ve.formatter("/x/a.sql", "sql"), (["/bin/mine", "-f", "/x/a.sql"], "mine"))
+            self.assertIn("turn it off", ve.formatter("/x/a.py", "python")[1])
+
+
 class LongFiles(unittest.TestCase):
     """A jump in a wrapped file measures the lines near the cursor only."""
 
@@ -1324,8 +1420,9 @@ class Settings(unittest.TestCase):
         self.assertGreater(len(options), 5)
         for line in options:
             self.assertTrue(editor("a").set_option(line.split()[1]), line)
-        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run ", "# lsp "))))
-        self.assertEqual(ve.read_extensions(), ({"dart": "java"}, {"dart": "dart"}, "", {"dart": "dart language-server"}))
+        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run ", "# lsp ", "# fmt "))))
+        self.assertEqual(ve.read_extensions(), ({"dart": "java"}, {"dart": "dart"}, "", {"dart": "dart language-server"},
+                                                {"sql": "sql-formatter -l postgresql"}))
 
     def test_an_extension_gets_a_language(self):
         path = os.path.join(TMP, "a.DART")
