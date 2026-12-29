@@ -768,11 +768,46 @@ class Screen(unittest.TestCase):
 
     def test_the_keys_screen_names_each_group_once(self):
         ed = editor("a", "?")
-        lines = [plain(x).strip() for x in ed.help_lines()]
+        lines = [plain(x)[1:11].strip() for x in ed.help_lines()]
         for group in ("Moving", "Changing", "Selecting", "Searching", "Files"):
             self.assertEqual(lines.count(group), 1)
         typed(ed, "q")
         self.assertIsNone(ed.help_top)
+
+    def test_the_keys_screen_is_compact(self):
+        for _, key, what in ve.KEYS:
+            self.assertLessEqual(len(key), 15, key)
+            self.assertLessEqual(len(what), 38, what)
+        for cols, most in ((80, len(ve.KEYS)), (130, len(ve.KEYS) // 2 + 9)):
+            lines = [plain(x) for x in editor("a", "?", cols=cols).help_lines()]
+            self.assertLessEqual(len(lines), most)
+            self.assertLessEqual(max(len(x.rstrip()) for x in lines), cols)
+            self.assertTrue(all(any(key in x and what in x for x in lines) for _, key, what in ve.KEYS))
+        narrow = " ".join(plain(x) for x in editor("a", "?", cols=40).help_lines())
+        self.assertIn("matches", narrow)
+
+    def test_the_keys_screen_is_searched_by_word(self):
+        ed = editor("a", "?/undo")
+        self.assertEqual([k for _, k, _ in ed.help_found()[0]], ["u ctrl-r"])
+        rows, cursor, shape = ed.render()
+        self.assertIn("/undo  1 of", plain(rows[-1]))
+        self.assertEqual((cursor, shape), ((20, 13), "bar"))
+        typed(ed, "<enter>j")
+        self.assertEqual((ed.help_find, ed.help_top), ("undo", 0))
+        typed(ed, "<esc>")
+        self.assertEqual((ed.help_find, ed.help_top), ("", 0))
+        typed(ed, "<esc>")
+        self.assertIsNone(ed.help_top)
+
+    def test_words_for_the_keys_screen(self):
+        for find, key in (("SAVE leave", ":wq  :x  ZZ"), ("copy line", "dd cc yy"), ("u", "u ctrl-r"), ("ctrl-g", "ctrl-g"), ("files name", "ctrl-g")):
+            ed = editor("a", ":help %s<enter>" % find)
+            self.assertIn(key, [k for _, k, _ in ed.help_found()[0]], find)
+        self.assertNotIn("Moving", [g for g, _, _ in editor("a", "?/u").help_found()[0]])
+        self.assertIn("no key here", plain(editor("a", "?/qqqq").render()[0][2]))
+        ed = editor("a", "?/ab<backspace><backspace>")
+        self.assertTrue(ed.help_typing)
+        self.assertFalse(typed(ed, "<backspace>").help_typing)
 
     def test_a_tiny_window(self):
         ed = editor("a", rows=3, cols=20)

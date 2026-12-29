@@ -73,7 +73,7 @@ ve script.py:120    open it at line 120
 | `u` | undo |
 | `/` | search |
 | `:q` | leave (`:q!` throws your changes away) |
-| `?` | every key |
+| `?` | every key; `/` there finds one by a word |
 
 ## Supported languages
 

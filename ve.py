@@ -30,7 +30,7 @@ Easier to read than Vim as it comes:
 
 And it tells you what it is doing:
     - the mode in colour at the bottom left, the keys worth knowing for
-      it beside it (? lists every key, grouped);
+      it beside it (? lists every key, / there finds one by a word);
     - stop after a key that waits for more (d, c, y, g, z, f, an i or a in
       d i ...) and what can follow it shows at the bottom;
     - type : and the commands that start so show over the line, with
@@ -889,7 +889,7 @@ EX_HELP = [
     ("settings", "settings", "the settings kept for every file"),
     ("lsp", "lsp", "the language server of this file, and how it is"),
     ("noh", "noh", "stop lighting what was searched"), ("sort", "sort", "sort the lines (or the selected ones)"),
-    ("d", "d", "delete the line (or the selected ones)"), ("help", "help", "every key"),
+    ("d", "d", "delete the line (or the selected ones)"), ("help", "help [word]", "every key, or those about a word"),
     ("NUMBER", "12", "go to line 12 ($ the last)"),
 ]
 SETTINGS = ("wrap", "nowrap", "number", "nonumber", "nu", "nonu", "relativenumber", "norelativenumber", "rnu",
@@ -897,72 +897,80 @@ SETTINGS = ("wrap", "nowrap", "number", "nonumber", "nu", "nonu", "relativenumbe
             "lsp", "nolsp")
 
 # Every key, for ? (grouped; a key's group name once, over its keys).
+# The ? list. Short, so that it stands in columns: a key up to 15 wide, what
+# it does up to 36, in words a person would look for with / there.
 KEYS = [
-    ("Moving", "h j k l  or arrows", "left, down, up, right (a count before: 5j)"),
-    ("Moving", "w b e", "to the next word, back a word, to the end of the word (W B E: words up to spaces)"),
-    ("Moving", "0 ^ $", "to the start of the line, its first character, its end"),
-    ("Moving", "gg G", "to the top, to the bottom (12G: to line 12)"),
-    ("Moving", "{ }", "back or on a paragraph (to the blank line)"),
-    ("Moving", "f t F T", "to a character on the line, up to it, back to it; ; again, , back"),
-    ("Moving", "%", "to the bracket that matches this one"),
-    ("Moving", "H M L", "to the top, middle or bottom of the screen"),
+    ("Moving", "h j k l  arrows", "left, down, up, right (5j: five)"),
+    ("Moving", "w b e", "next word, back, word's end (W B E)"),
+    ("Moving", "0 ^ $", "line's start, first character, end"),
+    ("Moving", "gg G", "top, bottom of the file (12G: line)"),
+    ("Moving", "{ }", "a paragraph back, on"),
+    ("Moving", "f t F T", "to a character, up to it; back"),
+    ("Moving", "; ,", "that again, the other way"),
+    ("Moving", "%", "the bracket that matches"),
+    ("Moving", "H M L", "top, middle, bottom of the screen"),
     ("Scrolling", "ctrl-d ctrl-u", "half a screen down, up"),
-    ("Scrolling", "ctrl-f ctrl-b", "a screen down, up (pgdn pgup too)"),
-    ("Scrolling", "ctrl-e ctrl-y", "the text a line up, down"),
-    ("Scrolling", "zz zt zb", "this line to the middle, the top, the bottom"),
+    ("Scrolling", "ctrl-f ctrl-b", "a screen down, up (pgdn pgup)"),
+    ("Scrolling", "ctrl-e ctrl-y", "one line down, up"),
+    ("Scrolling", "zz zt zb", "this line to middle, top, bottom"),
     ("Writing", "i a", "write before the cursor, after it"),
-    ("Writing", "I A", "write at the start of the line, at its end"),
+    ("Writing", "I A", "write at the line's start, its end"),
     ("Writing", "o O", "a new line below, above"),
     ("Writing", "esc", "done writing (ctrl-c too)"),
-    ("Writing", "tab shift-tab", "indent, unindent (enter keeps the indentation, and adds one after { ( [ :)"),
-    ("Writing", "ctrl-w ctrl-u", "rub out the word before the cursor, everything before it"),
-    ("Changing", "x X", "delete the character here, the one before"),
-    ("Changing", "dd cc yy", "delete, change, copy the line (3dd: three)"),
-    ("Changing", "d c y + a motion", "delete, change, copy that far: dw, c$, y}, d3w, dgg"),
-    ("Changing", "d c y + i or a", "inside something, or with it: diw, ci\", da(, yi{, dip"),
-    ("Changing", "D C Y", "delete, change, copy to the end of the line (yy copies the line)"),
-    ("Changing", "s S", "change the character here, the whole line"),
-    ("Changing", "r", "replace the character here with the next one typed"),
-    ("Changing", "J", "join the next line on to this one"),
-    ("Changing", "~ gu gU g~", "swap the case here; lowercase, uppercase, swap with a motion (gUiw)"),
-    ("Changing", "> <  >> <<", "indent, unindent with a motion; the line"),
-    ("Changing", "p P", "put what was copied or deleted after the cursor, before it"),
+    ("Writing", "tab shift-tab", "indent, unindent"),
+    ("Writing", "ctrl-w ctrl-u", "rub out a word, all before the cursor"),
+    ("Changing", "x X", "delete the character here, before"),
+    ("Changing", "dd cc yy", "delete, change, copy the line"),
+    ("Changing", "d c y + motion", "delete, change, copy: dw c$ y} d3w"),
+    ("Changing", "d c y + i or a", "inside, or around: diw ci\" da( dip"),
+    ("Changing", "D C Y", "delete, change, copy to line's end"),
+    ("Changing", "s S", "change the character, the line"),
+    ("Changing", "r", "replace the character with the next"),
+    ("Changing", "J", "join the next line to this one"),
+    ("Changing", "~ g~", "swap case here, with a motion"),
+    ("Changing", "gu gU", "lowercase, uppercase + motion: gUiw"),
+    ("Changing", "> <  >> <<", "indent, unindent + motion; the line"),
+    ("Changing", "p P", "paste after the cursor, before it"),
     ("Changing", "u ctrl-r", "undo, redo"),
-    ("Changing", ".", "do the last change again"),
-    ("Selecting", "v V", "select characters, whole lines; move to grow it"),
-    ("Selecting", "d y c > < ~ u U J", "on the selection: delete, copy, change, indent, case, join"),
-    ("Selecting", "o", "go to the other end of the selection"),
-    ("Selecting", "iw i\" i( ...", "select a word, inside quotes, inside brackets"),
-    ("Selecting", "gv", "select the last selection again"),
-    ("Selecting", "mouse", "a click puts the cursor there, a drag selects, the wheel scrolls" +
-     (" (on Windows the wheel only, so far)" if WINDOWS else "")),
-    ("Searching", "/", "search (lit as you type; any case unless you type a capital); enter to stay there"),
-    ("Searching", "n N", "the next match, the one before"),
-    ("Searching", "* #", "the word under the cursor, onward or back"),
+    ("Changing", ".", "repeat the last change"),
+    ("Selecting", "v V", "select characters, whole lines"),
+    ("Selecting", "d y c", "delete, copy, change the selection"),
+    ("Selecting", "> < ~ u U J", "indent, unindent, case, join it"),
+    ("Selecting", "o", "to the selection's other end"),
+    ("Selecting", "iw i\" i( ...", "a word, inside quotes, brackets"),
+    ("Selecting", "gv", "the last selection again"),
+    ("Selecting", "mouse", "the wheel scrolls" if WINDOWS else "click, drag to select, wheel scrolls"),
+    ("Searching", "/", "search (a capital: that case only)"),
+    ("Searching", "n N", "next match, the one before"),
+    ("Searching", "* #", "the word here, onward or back"),
     ("Searching", "esc", "stop lighting the matches"),
-    ("Code", "]d [d", "to the next problem, the one before (a language server finds them)"),
-    ("Code", "K", "the problems on this line, and what the name under the cursor is"),
-    ("Code", "gd  ctrl-o", "to where it is defined, and back"),
-    ("Code", "tab shift-tab", "while writing: pick a suggestion; enter takes it (ctrl-n asks for them)"),
-    ("Code", ":lsp", "which language server helps here, or why none"),
+    ("Code", "]d [d", "next problem or error, the one before"),
+    ("Code", "K", "explain the name, this line's problems"),
+    ("Code", "gd  ctrl-o", "go to definition, and back"),
+    ("Code", "tab  enter", "pick a suggestion, take it"),
+    ("Code", "ctrl-n", "while writing: ask for suggestions"),
+    ("Code", ":lsp", "the language server here, or why none"),
     ("Files", "ctrl-s  :w", "save (:w name: save as)"),
-    ("Files", ":q  :wq  :x", "leave, save and leave, save if changed and leave (ZZ too)"),
+    ("Files", ":q  ctrl-c", "leave, quit (not with work unsaved)"),
+    ("Files", ":wq  :x  ZZ", "save and leave"),
     ("Files", ":q!  ZQ", "leave, throwing away changes"),
-    ("Files", ":e file  :e!", "open another file; load this one again"),
-    ("Files", "ctrl-c", "leave (it asks first when something is not saved)"),
-    ("Files", "ctrl-g", "the file's name, its size, where you are"),
-    ("Commands", ":", "a command; the ones that start as typed show over it, tab completes"),
-    ("Commands", ":run", "save the file and run it, by its language; :run a b gives it a and b"),
-    ("Commands", ":!command", "run any command in the file's folder (% is the file): :!git diff %"),
+    ("Files", ":e file  :e!", "open a file; load this one again"),
+    ("Files", "ctrl-g", "the file's name, size, where you are"),
+    ("Commands", ":", "a command (tab completes)"),
+    ("Commands", ":run a b", "save and run the file, with a and b"),
+    ("Commands", ":!command", "any shell command (% is the file)"),
     ("Commands", ":12  :$", "go to line 12, the last line"),
-    ("Commands", ":s/a/b/g  :%s/a/b/g", "replace a with b on the line, in the file (\\1 and & in b)"),
-    ("Commands", ":set wrap  nowrap", "long lines wrapped at a word, or running off the side"),
-    ("Commands", ":set nu  rnu  ts=4", "line numbers, numbers counted from here, tab width"),
-    ("Commands", ":settings", "the settings kept for every file, one a line; saved, they work at once"),
-    ("Commands", "ext dart = java", "in the settings: .dart files in the colours of Java"),
-    ("Commands", "run dart = dart", "in the settings: what :run does with .dart files"),
-    ("Commands", ":sort  :d  :noh", "sort the lines, delete them, stop lighting matches"),
-    ("Commands", "?  f1  :help", "this list"),
+    ("Commands", ":s/a/b/g", "replace a with b on the line"),
+    ("Commands", ":%s/a/b/g", "replace a with b in the file"),
+    ("Commands", ":sort  :d", "sort the lines, delete them"),
+    ("Commands", ":noh", "stop lighting the matches"),
+    ("Settings", ":set wrap", "wrap long lines (nowrap: do not)"),
+    ("Settings", ":set nu  rnu", "line numbers, counted from here"),
+    ("Settings", ":set ts=4", "tab width"),
+    ("Settings", ":settings", "settings kept for every file"),
+    ("Settings", "ext dart = java", "there: .dart in the colours of Java"),
+    ("Settings", "run dart = dart", "there: what :run does with .dart"),
+    ("Help", "?  f1  :help", "this list (/ or :help word: search)"),
 ]
 
 # -------------------------------------------------------------- storage ---
@@ -1954,6 +1962,7 @@ class Editor:
         self.last_key_at = 0.0
         self.flash = None               # (range, until): what was copied, lit a moment
         self.help_top = None            # the ? screen's place, when it is open
+        self.help_find, self.help_typing = "", False    # the words looked for there
         self.confirm = None             # the question waiting for y / n
         self.confirm_at = 0.0
         self.screen_map = []            # each text row: (line, first screen column of it, room left of it)
@@ -3344,7 +3353,7 @@ class Editor:
         elif cmd == "/":
             self.open_line_editor("/")
         elif cmd in ("?", "f1"):
-            self.help_top = 0
+            self.open_help()
         elif cmd in ("ctrl-d", "ctrl-u", "ctrl-f", "ctrl-b", "pgup", "pgdn", "ctrl-e", "ctrl-y"):
             self.scroll(cmd)
         elif cmd in ("zz", "z.", "zt", "zb"):
@@ -3481,7 +3490,7 @@ class Editor:
             self.scroll(cmd)
             return
         if cmd == "?":
-            self.help_top = 0
+            self.open_help()
             return
         if cmd == "ctrl-s":
             self.write()
@@ -3793,7 +3802,7 @@ class Editor:
         elif base == "settings":
             self.edit_settings(bang)
         elif base in ("h", "help", "keys"):
-            self.help_top = 0
+            self.open_help(arg)
         elif base in ("d", "delete"):
             a, b = rng or (self.r, self.r)
             self.r = a
@@ -4060,7 +4069,37 @@ class Editor:
         else:
             self.say("still here", "info")
 
+    def open_help(self, find=""):
+        self.help_top, self.help_find, self.help_typing = 0, find.strip(), False
+
+    def help_type(self, k):
+        """A key while the words to look for are typed; False when it is not one for them."""
+        text = self.help_find
+        if isinstance(k, tuple) and k[0] == "paste":
+            text += k[1].split("\n")[0]
+        elif is_char(k):
+            text += k
+        elif k == "space":
+            text += " "
+        elif k == "backspace":
+            self.help_typing = bool(text)
+            text = text[:-1]
+        elif k == "ctrl-u":
+            text = ""
+        elif k == "ctrl-w":
+            text = re.sub(r"\S+\s*$", "", text)
+        elif k in ("esc", "ctrl-c"):
+            text, self.help_typing = "", False
+        elif k == "enter":
+            self.help_typing = False
+        else:
+            return False
+        self.help_find, self.help_top = text, 0
+        return True
+
     def help_key(self, k):
+        if self.help_typing and self.help_type(k):
+            return
         page = self.text_rows()
         steps = {"j": 1, "down": 1, "k": -1, "up": -1, "space": page - 1, "pgdn": page - 1, "ctrl-f": page - 1,
                  "ctrl-d": page // 2, "b": -(page - 1), "pgup": -(page - 1), "ctrl-b": -(page - 1),
@@ -4076,6 +4115,12 @@ class Editor:
             self.help_top = 0
         elif k in ("G", "end"):
             self.help_top = 10 ** 6
+        elif k == "/":
+            self.help_find, self.help_top, self.help_typing = "", 0, True
+            return
+        elif k == "esc" and self.help_find:         # (first the whole list again, then out)
+            self.help_find, self.help_top = "", 0
+            return
         else:
             self.help_top = None
             return
@@ -4401,21 +4446,40 @@ class Editor:
             top -= 1
         self.top = top
 
+    def help_found(self):
+        """(the entries of KEYS with every word looked for, what to light in
+        them or None). A word is the start of one there; a single character
+        is a key: u finds undo, and not every word with a u."""
+        words = self.help_find.split()
+        tests = [re.compile((r"(?<![^\W_])" if w[0].isalnum() else "") + re.escape(w), re.I) for w in words if len(w) > 1]
+        chars = [w for w in words if len(w) == 1]
+        found = [e for e in KEYS if all(t.search(" ".join(e)) for t in tests) and all(c in e[1].split() for c in chars)]
+        return found, re.compile("|".join(t.pattern for t in tests), re.I) if tests else None
+
     def help_lines(self):
-        width = max(30, self.cols - 4)
+        """The ? list: a group's name at the left, its keys beside it in as
+        many columns as fit."""
+        found, light = self.help_found()
+        if not found:
+            return ["", "  " + ui("warn", "no key here for: " + self.help_find)]
         groups = {}
-        for group, key, what in KEYS:
+        for group, key, what in found:
             groups.setdefault(group, []).append((key, what))
+        left, kw, ww = 11, max(cells(k) for _, k, _ in KEYS), max(cells(w) for _, _, w in KEYS)
+        per = max(1, (self.cols - left + 2) // (kw + ww + 4))
+        ww = max(12, min(ww, self.cols - left - kw - 2))
         out = []
-        kw = 22
-        for n, (group, rows) in enumerate(groups.items()):
-            if n:
-                out.append("")
-            out.append("  " + ui("section", group))
-            for key, what in rows:
-                text = textwrap.wrap(what, max(20, width - kw - 4)) or [""]
-                out.append("    " + ui("key", key.ljust(kw - 1)) + " " + text[0])
-                out += [" " * (kw + 4) + t for t in text[1:]]
+        for group, items in groups.items():
+            rows = (len(items) + per - 1) // per
+            for i in range(rows):
+                texts = [(key, textwrap.wrap(what, ww)) for key, what in items[i::rows]]
+                for n in range(max(len(t) for _, t in texts)):      # (more than one: a narrow window)
+                    line = " " + ui("section", (group if i == n == 0 else "").ljust(left - 1))
+                    for key, t in texts:
+                        what = t[n] if n < len(t) else ""
+                        lit = light.sub(lambda m: sgr(BG["match"]) + m.group() + OFF, what) if light else what
+                        line += ui("key", (key if n == 0 else "").ljust(kw)) + "  " + lit + " " * (ww - cells(what) + 2)
+                    out.append(line)
         return out
 
     def panel(self, title, items, width):
@@ -4526,8 +4590,15 @@ class Editor:
                 ui("key", "y") + ui("word", " leave  ") + ui("key", "w") + ui("word", " save and leave  ") + \
                 ui("key", "n") + ui("word", " stay")
         if self.help_top is not None:
-            return ui("KEYS", " KEYS ") + "  " + ui("key", "j k") + ui("word", " scroll  ") + \
-                ui("key", "esc") + ui("word", " back")
+            left = ui("KEYS", " KEYS ") + " "
+            if self.help_typing or self.help_find:
+                left += ui("pending", "/") + self.help_find + "  " + ui("dim", "%d of %d  " % (len(self.help_found()[0]), len(KEYS)))
+            else:
+                left += " " + ui("key", "/") + ui("word", " search  ")
+            if self.help_typing:
+                return left + ui("key", "enter") + ui("word", " keep  ") + ui("key", "esc") + ui("word", " whole list")
+            return left + ui("key", "j k") + ui("word", " scroll  ") + ui("key", "esc") + \
+                ui("word", " whole list" if self.help_find else " back")
         if self.mode in ("command", "search"):
             badge = ui("COMMAND" if self.mode == "command" else "SEARCH",
                        " COMMAND " if self.mode == "command" else " SEARCH ")
@@ -4576,7 +4647,8 @@ class Editor:
         if self.help_top is not None:
             body = self.help_lines()[self.help_top:self.help_top + self.text_rows()]
             body += [""] * (self.text_rows() - len(body))
-            return [clip(row, width) for row in [top] + body + [self.bottom_line(width)]], None, "block"
+            cursor = (self.rows, min(width, cells(" KEYS  /" + self.help_find) + 1)) if self.help_typing else None
+            return [clip(row, width) for row in [top] + body + [self.bottom_line(width)]], cursor, "bar" if cursor else "block"
         self.keep_in_view()
         body, cursor = self.view_lines()
         panel = None
@@ -4981,7 +5053,7 @@ esc stops lighting them.
 ctrl-s or :w saves, :q leaves, :wq does both.
 :q! leaves and throws away what you changed.
 
-? shows every key, at any time.
+? shows every key, at any time; / there finds one by a word.
 You are done: type :q! and press enter.
 """
 
