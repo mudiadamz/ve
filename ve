@@ -1,0 +1,35 @@
+#!/bin/sh
+# ve - a text editor with Vim's keys, easier to read, for sh, bash, zsh and
+# Git Bash. Launcher only: the tool is ve.py next to this file, and every
+# argument is passed straight through. Extensionless like lsx, so typing ve
+# finds it; PowerShell picks up ve.ps1 instead. Usage: ve -h
+
+# Follow a symlink (say from ~/bin) back to the folder ve.py really sits in.
+self=$0
+while [ -L "$self" ]; do
+    link=$(readlink "$self")
+    case $link in
+        /*) self=$link ;;
+        *)  self=$(dirname "$self")/$link ;;
+    esac
+done
+dir=$(cd "$(dirname "$self")" && pwd)
+
+# On Windows, python3 is often the Microsoft Store stub, so ask for python
+# first there; everywhere else python3 is the safe name.
+case $(uname -s 2>/dev/null) in
+    MINGW*|MSYS*|CYGWIN*) candidates="python py python3" ;;
+    *)                    candidates="python3 python" ;;
+esac
+
+for py in $candidates; do
+    if command -v "$py" >/dev/null 2>&1; then
+        if [ "$py" = py ]; then
+            exec py -3 "$dir/ve.py" "$@"
+        fi
+        exec "$py" "$dir/ve.py" "$@"
+    fi
+done
+
+echo "ve needs Python 3 on PATH (python3 or python)" >&2
+exit 1

@@ -1,0 +1,764 @@
+"""ve's rules, without a terminal: keys go in as a person types them, the
+text and the screen come out."""
+import os
+import re
+import shutil
+import sys
+import tempfile
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import ve  # noqa: E402
+
+TMP = tempfile.mkdtemp(prefix="ve-test-")
+BEFORE = os.environ.get("VE_PLACES")
+
+
+def setUpModule():
+    os.environ["VE_PLACES"] = os.path.join(TMP, "places.json")
+    ve.copy_to_clipboard = lambda text: None          # (never the real clipboard)
+
+
+def tearDownModule():
+    if BEFORE is None:
+        os.environ.pop("VE_PLACES", None)
+    else:
+        os.environ["VE_PLACES"] = BEFORE
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+KEY_RE = re.compile(r"<([a-z0-9-]+)>|(.)", re.S)
+
+
+def typed(ed, keys):
+    """Keys as written in Vim's help: dw, ci", <esc>, <ctrl-r>, <enter>."""
+    for name, ch in KEY_RE.findall(keys):
+        ed.key(name or ch)
+    return ed
+
+
+def editor(text, keys="", lang=None, rows=20, cols=80, at=None):
+    ed = ve.Editor(lines=text.split("\n"), rows=rows, cols=cols)
+    if lang:
+        ed.lang = ve.LANGS[lang]
+        ed.wrap = lang in ve.PROSE
+    if at:
+        ed.r, ed.c = at
+    ed.render()
+    return typed(ed, keys)
+
+
+def text(ed):
+    return "\n".join(ed.lines)
+
+
+def plain(row):
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", row)
+
+
+class Keys(unittest.TestCase):
+    def feed(self, data, final=True):
+        return ve.Decoder().feed(data, final)
+
+    def test_arrows_and_named_keys(self):
+        self.assertEqual(self.feed(b"\x1b[A\x1b[B\x1bOC\x1b[3~\x1b[5~\x1b[Z"),
+                         ["up", "down", "right", "delete", "pgup", "shift-tab"])
+
+    def test_modifiers(self):
+        self.assertEqual(self.feed(b"\x1b[1;5D\x1b[1;2A"), ["ctrl-left", "shift-up"])
+
+    def test_control_letters(self):
+        self.assertEqual(self.feed(b"\x03\x13\r\t\x7f\x17"), ["ctrl-c", "ctrl-s", "enter", "tab", "backspace", "ctrl-w"])
+
+    def test_a_lone_esc_waits_for_the_rest_unless_none_comes(self):
+        d = ve.Decoder()
+        self.assertEqual(d.feed(b"\x1b"), [])
+        self.assertEqual(d.feed(b"[A"), ["up"])
+        self.assertEqual(d.feed(b"\x1b", final=True), ["esc"])
+
+    def test_alt(self):
+        self.assertEqual(self.feed(b"\x1bx"), ["alt-x"])
+
+    def test_a_character_split_between_reads(self):
+        d = ve.Decoder()
+        data = "é→".encode()
+        self.assertEqual(d.feed(data[:1]), [])
+        self.assertEqual(d.feed(data[1:]), ["é", "→"])
+
+    def test_a_paste_is_one_thing_whatever_is_in_it(self):
+        d = ve.Decoder()
+        self.assertEqual(d.feed(b"\x1b[200~a\x1b[Ab\r\n"), [])
+        self.assertEqual(d.feed(b"c\x1b[201~x"), [("paste", "a\x1b[Ab\nc"), "x"])
+
+    def test_mouse(self):
+        self.assertEqual(self.feed(b"\x1b[<0;10;5M\x1b[<32;11;5M\x1b[<0;11;5m\x1b[<65;1;1M"),
+                         [("mouse", "press", 5, 10), ("mouse", "drag", 5, 11), ("mouse", "release", 5, 11),
+                          ("mouse", "wheel-down", 1, 1)])
+
+    def test_windows_keys(self):
+        self.assertEqual(ve.win_key("\xe0", lambda: "H"), "up")
+        self.assertEqual(ve.win_key("\x03", None), "ctrl-c")
+        self.assertEqual(ve.win_key("q", None), "q")
+
+    def test_windows_marks_no_paste_so_a_burst_is_one(self):
+        self.assertEqual(ve.win_burst(list("hello") + ["enter"]), [("paste", "hello\n")])
+        self.assertEqual(ve.win_burst(["j", "j", "j", "j", "j"]), ["j"] * 5)       # a key held down
+        self.assertEqual(ve.win_burst(["d", "w"]), ["d", "w"])
+
+
+class Parsing(unittest.TestCase):
+    def test_commands(self):
+        self.assertEqual(ve.parse(["3", "d", "w"]), {"op": "d", "motion": ("w", None), "count": 3})
+        self.assertEqual(ve.parse(["2", "d", "3", "w"])["count"], 6)
+        self.assertEqual(ve.parse(["d", "i", "w"]), {"op": "d", "obj": ("i", "w"), "count": None})
+        self.assertEqual(ve.parse(["d", "d"]), {"op": "d", "line": True, "count": None})
+        self.assertEqual(ve.parse(["g", "U", "i", "w"])["op"], "gU")
+        self.assertEqual(ve.parse(["g", "g"])["motion"], ("gg", None))
+        self.assertEqual(ve.parse(["f", "x"])["motion"], ("f", "x"))
+
+    def test_waiting_for_more(self):
+        for keys in (["d"], ["d", "i"], ["g"], ["f"], ["3"], ["z"], ["c", "2"]):
+            self.assertIsNone(ve.parse(keys), keys)
+
+    def test_not_a_key(self):
+        self.assertEqual(ve.parse(["Q"]), ve.BAD)
+        self.assertEqual(ve.parse(["d", "Q"]), ve.BAD)
+
+
+class Moving(unittest.TestCase):
+    def test_words(self):
+        ed = editor("one two.three\n  four")
+        typed(ed, "w")
+        self.assertEqual((ed.r, ed.c), (0, 4))
+        typed(ed, "w")
+        self.assertEqual((ed.r, ed.c), (0, 7))
+        typed(ed, "ww")
+        self.assertEqual((ed.r, ed.c), (1, 2))
+        typed(ed, "b")
+        self.assertEqual((ed.r, ed.c), (0, 8))
+        typed(ed, "0e")
+        self.assertEqual((ed.r, ed.c), (0, 2))
+        typed(ed, "0W")
+        self.assertEqual((ed.r, ed.c), (0, 4))
+
+    def test_line_ends_and_finding(self):
+        ed = editor("  a(b, c) d")
+        typed(ed, "$")
+        self.assertEqual(ed.c, 10)
+        typed(ed, "^")
+        self.assertEqual(ed.c, 2)
+        typed(ed, "f,")
+        self.assertEqual(ed.c, 5)
+        typed(ed, "0tc")
+        self.assertEqual(ed.c, 6)
+        typed(ed, "F(")
+        self.assertEqual(ed.c, 3)
+        typed(ed, "%")
+        self.assertEqual(ed.c, 8)
+        typed(ed, "%")
+        self.assertEqual(ed.c, 3)
+
+    def test_semicolon_repeats_a_find(self):
+        ed = editor("a-b-c-d")
+        typed(ed, "f-;;")
+        self.assertEqual(ed.c, 5)
+        typed(ed, ",")
+        self.assertEqual(ed.c, 3)
+
+    def test_top_bottom_and_line_numbers(self):
+        ed = editor("\n".join("line %d" % i for i in range(1, 51)))
+        typed(ed, "G")
+        self.assertEqual(ed.r, 49)
+        typed(ed, "gg")
+        self.assertEqual(ed.r, 0)
+        typed(ed, "12G")
+        self.assertEqual(ed.r, 11)
+        typed(ed, ":30<enter>")
+        self.assertEqual(ed.r, 29)
+        typed(ed, ":$<enter>")
+        self.assertEqual(ed.r, 49)
+
+    def test_paragraphs(self):
+        ed = editor("a\nb\n\nc\nd\n\ne")
+        typed(ed, "}")
+        self.assertEqual(ed.r, 2)
+        typed(ed, "}")
+        self.assertEqual(ed.r, 5)
+        typed(ed, "{")
+        self.assertEqual(ed.r, 2)
+
+    def test_up_and_down_keep_the_column(self):
+        ed = editor("abcdef\nab\nabcdef")
+        typed(ed, "4lj")
+        self.assertEqual(ed.c, 1)
+        typed(ed, "j")
+        self.assertEqual(ed.c, 4)
+
+    def test_counts(self):
+        ed = editor("\n".join(str(i) for i in range(10)))
+        typed(ed, "3j")
+        self.assertEqual(ed.r, 3)
+        typed(ed, "2k")
+        self.assertEqual(ed.r, 1)
+
+
+class Changing(unittest.TestCase):
+    def test_delete_a_word_stops_at_the_line_end(self):
+        self.assertEqual(text(editor("one two\nthree", "wdw")), "one \nthree")
+
+    def test_change_word_keeps_the_space(self):
+        self.assertEqual(text(editor("one two", "cwsix<esc>")), "six two")
+
+    def test_lines(self):
+        ed = editor("a\nb\nc\nd", "j2dd")
+        self.assertEqual(text(ed), "a\nd")
+        typed(ed, "p")
+        self.assertEqual(text(ed), "a\nd\nb\nc")
+        typed(ed, "ggyyP")
+        self.assertEqual(text(ed), "a\na\nd\nb\nc")
+
+    def test_to_the_end_of_the_line(self):
+        self.assertEqual(text(editor("abc def", "wD")), "abc ")
+        self.assertEqual(text(editor("abc def", "wCx<esc>")), "abc x")
+
+    def test_characters(self):
+        self.assertEqual(text(editor("abcd", "x")), "bcd")
+        self.assertEqual(text(editor("abcd", "$X")), "abd")
+        self.assertEqual(text(editor("abcd", "rz")), "zbcd")
+        self.assertEqual(text(editor("abcd", "3~")), "ABCd")
+
+    def test_join(self):
+        self.assertEqual(text(editor("a\n   b\nc", "J")), "a b\nc")
+        self.assertEqual(text(editor("a\nb\nc", "3J")), "a b c")
+
+    def test_indent(self):
+        ed = editor("a\nb", ">>")
+        self.assertEqual(text(ed), "    a\nb")
+        typed(ed, "<<")
+        self.assertEqual(text(ed), "a\nb")
+        self.assertEqual(text(editor("a\nb\nc", ">j")), "    a\n    b\nc")
+
+    def test_case(self):
+        self.assertEqual(text(editor("hello world", "gUiw")), "HELLO world")
+        self.assertEqual(text(editor("HELLO", "guu")), "hello")
+
+    def test_undo_and_redo(self):
+        ed = editor("one two", "dwdw")
+        self.assertEqual(text(ed), "")
+        typed(ed, "u")
+        self.assertEqual(text(ed), "two")
+        typed(ed, "u")
+        self.assertEqual(text(ed), "one two")
+        self.assertFalse(ed.modified)
+        typed(ed, "<ctrl-r>")
+        self.assertEqual(text(ed), "two")
+        self.assertTrue(ed.modified)
+
+    def test_a_whole_insert_is_one_undo(self):
+        ed = editor("x", "ihello<enter>there<esc>")
+        self.assertEqual(text(ed), "hello\ntherex")
+        typed(ed, "u")
+        self.assertEqual(text(ed), "x")
+
+    def test_dot_repeats(self):
+        self.assertEqual(text(editor("a b c d", "dw..")), "d")
+        self.assertEqual(text(editor("foo bar", "ciwx<esc>w.")), "x x")
+        self.assertEqual(text(editor("a\nb", "Ax<esc>j.")), "ax\nbx")
+        self.assertEqual(text(editor("a\nb\nc", "ddj.")), "b")
+
+    def test_paste_characters(self):
+        self.assertEqual(text(editor("abc", "xp")), "bac")
+        self.assertEqual(text(editor("abc", "ylP")), "aabc")
+
+
+class AsNeovimDoes(unittest.TestCase):
+    """Rules checked against Neovim's own answers to the same keys."""
+
+    def test_dw_on_an_empty_line_takes_the_line(self):
+        self.assertEqual(text(editor("a\n\nb", "jdw")), "a\nb")
+
+    def test_dw_on_a_line_of_blanks_takes_the_blanks(self):
+        self.assertEqual(text(editor("a\n  \nb", "jdw")), "a\n\nb")
+
+    def test_db_at_a_lines_start_keeps_the_line_break(self):
+        self.assertEqual(text(editor("ab cd\nx", "jdb")), "ab \nx")
+
+    def test_a_delete_over_lines_with_only_blanks_left_takes_the_lines(self):
+        self.assertEqual(text(editor("a\n\nb\nc", "jjd}")), "a\n")
+        self.assertEqual(text(editor("a\nb\n\nc", "jjjd{")), "a\nb\nc")
+
+    def test_paragraphs_end_only_at_empty_lines(self):
+        ed = editor("a\n  \nb\n\nc", "}")
+        self.assertEqual(ed.r, 3)
+
+    def test_ge_stops_at_an_empty_line(self):
+        ed = editor("ab\n\ncd", "G$ge")
+        self.assertEqual((ed.r, ed.c), (1, 0))
+
+    def test_cw_at_a_words_end_changes_that_character(self):
+        self.assertEqual(text(editor("ab.cd", "lcwX<esc>")), "aX.cd")
+
+    def test_Y_copies_to_the_end_of_the_line(self):
+        ed = editor("abc def", "wY")
+        self.assertEqual(ed.reg, (["def"], False))
+
+    def test_the_column_is_kept(self):
+        ed = editor("abcdef\nx\nabcdef", "4lG")
+        self.assertEqual((ed.r, ed.c), (2, 4))
+        typed(ed, "gg")
+        self.assertEqual((ed.r, ed.c), (0, 4))
+        self.assertEqual(editor("abcdef\nabcdef", "3ldd").c, 3)
+
+    def test_r_enter_breaks_the_line(self):
+        self.assertEqual(text(editor("    if x:", "fir<enter>")), "    \n    f x:")
+
+    def test_a_count_before_dot_takes_the_place_of_the_old(self):
+        self.assertEqual(text(editor("abcdef", "x3.")), "ef")
+        self.assertEqual(text(editor("a b c d e f", "d2w3.")), "f")
+
+    def test_enter_keeps_what_was_typed(self):
+        self.assertEqual(text(editor("foo   bar", "fbi<enter><esc>")), "foo   \nbar")
+        self.assertEqual(text(editor("  x", "A<enter><esc>")), "  x\n")
+
+    def test_a_quotes_with_the_space_before_when_none_after(self):
+        self.assertEqual(text(editor('f(a, "s")', 'fsda"')), "f(a,)")
+
+    def test_aw_on_blanks_takes_the_word_after(self):
+        self.assertEqual(text(editor("    y = 1", "daw")), " = 1")
+
+
+class TextObjects(unittest.TestCase):
+    def test_quotes(self):
+        self.assertEqual(text(editor('say "hi there" now', 'fhci"yo<esc>')), 'say "yo" now')
+        self.assertEqual(text(editor('say "hi" now', 'fhda"')), "say now")
+
+    def test_brackets(self):
+        self.assertEqual(text(editor("f(a, (b), c)", "fadi(")), "f()")
+        self.assertEqual(text(editor("f(a, (b), c)", "fbdi(")), "f(a, (), c)")
+        self.assertEqual(text(editor("f(a, b)", "fada(")), "f")
+
+    def test_brackets_ahead_on_the_line(self):
+        self.assertEqual(text(editor("call(x, y)", "ci(z<esc>")), "call(z)")
+
+    def test_a_block_on_lines_of_its_own(self):
+        ed = editor("if x {\n    a\n    b\n}", "jdi{")
+        self.assertEqual(text(ed), "if x {\n}")
+
+    def test_words_and_paragraphs(self):
+        self.assertEqual(text(editor("one two three", "wdaw")), "one three")
+        self.assertEqual(text(editor("a\nb\n\nc", "dap")), "c")
+
+    def test_nothing_there_says_so(self):
+        ed = editor("plain", "di(")
+        self.assertEqual(text(ed), "plain")
+        self.assertIn("no ( )", ed.msg[0])
+
+
+class Selecting(unittest.TestCase):
+    def test_characters(self):
+        self.assertEqual(text(editor("abcdef", "lvlld")), "aef")
+
+    def test_lines(self):
+        ed = editor("a\nb\nc", "Vjy")
+        self.assertEqual(ed.reg, (["a", "b"], True))
+        typed(ed, "Gp")
+        self.assertEqual(text(ed), "a\nb\nc\na\nb")
+
+    def test_indent_and_case(self):
+        self.assertEqual(text(editor("a\nb", "Vj>")), "    a\n    b")
+        self.assertEqual(text(editor("abc", "vlU")), "ABc")
+
+    def test_paste_over_a_selection(self):
+        self.assertEqual(text(editor("one two", "yiwwviwp")), "one one")
+
+    def test_objects_select(self):
+        ed = editor('x = "hello"', "fevi\"")
+        self.assertEqual(ed.selection()[:4], (0, 5, 0, 10))
+
+    def test_gv_selects_again(self):
+        ed = editor("abcdef", "vll<esc>0gv")
+        self.assertEqual(ed.mode, "visual")
+        self.assertEqual(ed.selection()[:4], (0, 0, 0, 3))
+
+    def test_esc_leaves(self):
+        ed = editor("abc", "v<esc>")
+        self.assertEqual(ed.mode, "normal")
+
+
+class Writing(unittest.TestCase):
+    def test_enter_keeps_the_indentation_and_adds_one_after_an_opener(self):
+        ed = editor("def f():", "A<enter>x", lang="python")
+        self.assertEqual(text(ed), "def f():\n    x")
+
+    def test_enter_between_brackets_puts_the_closer_on_its_own_line(self):
+        ed = editor("f {}", "$i<enter>x", lang="javascript")
+        self.assertEqual(text(ed), "f {\n    x\n}")
+
+    def test_a_closer_goes_back_to_its_openers_indentation(self):
+        ed = editor("if (a) {", "o}", lang="javascript")
+        self.assertEqual(text(ed), "if (a) {\n}")
+
+    def test_an_indent_left_unused_is_taken_away(self):
+        ed = editor("def f():", "o<esc>", lang="python")
+        self.assertEqual(text(ed), "def f():\n")
+
+    def test_backspace_takes_away_an_indentation_step(self):
+        ed = editor("    a\n        x", "j^i<backspace>")
+        self.assertEqual(text(ed), "    a\n    x")
+
+    def test_tab_goes_to_the_next_stop(self):
+        self.assertEqual(text(editor("ab", "A<tab>")), "ab  ")
+
+    def test_a_file_indented_with_tabs_gets_tabs(self):
+        ed = editor("a {\n\tb\n}", "jo", lang="javascript")
+        self.assertEqual(ed.indent, "\t")
+        typed(ed, "x")
+        self.assertEqual(ed.lines[2], "\tx")
+
+    def test_rubbing_out(self):
+        self.assertEqual(text(editor("", "ione two<ctrl-w>")), "one ")
+        self.assertEqual(text(editor("", "i  one two<ctrl-u>")), "  ")
+
+    def test_a_paste_goes_in_as_it_is(self):
+        ed = editor("", "i")
+        ed.key(("paste", "if a:\n  b"))
+        self.assertEqual(text(ed), "if a:\n  b")
+
+    def test_arrows_move_while_writing(self):
+        ed = editor("ab\ncd", "i<down><right>x")
+        self.assertEqual(text(ed), "ab\ncxd")
+
+
+class Searching(unittest.TestCase):
+    def test_search_and_go_on(self):
+        ed = editor("foo\nbar foo\nfoo bar", "/bar<enter>")
+        self.assertEqual((ed.r, ed.c), (1, 0))
+        self.assertIn("1 of 2", ed.msg[0])
+        typed(ed, "n")
+        self.assertEqual((ed.r, ed.c), (2, 4))
+        typed(ed, "n")
+        self.assertEqual((ed.r, ed.c), (1, 0))
+        self.assertIn("went round", ed.msg[0])
+        typed(ed, "N")
+        self.assertEqual((ed.r, ed.c), (2, 4))
+
+    def test_the_cursor_follows_as_you_type(self):
+        ed = editor("abc\nxyz\nxya", "/xy")
+        self.assertEqual((ed.r, ed.c), (1, 0))
+        typed(ed, "a")
+        self.assertEqual(ed.r, 2)
+        typed(ed, "<esc>")
+        self.assertEqual((ed.r, ed.c), (0, 0))
+
+    def test_any_case_until_a_capital(self):
+        ed = editor("x\nFoo\nfoo", "/foo<enter>")
+        self.assertEqual(ed.r, 1)
+        ed = editor("x\nfoo\nFoo", "/Foo<enter>")
+        self.assertEqual(ed.r, 2)
+
+    def test_the_word_under_the_cursor(self):
+        ed = editor("ab abc ab", "*")
+        self.assertEqual(ed.c, 7)
+
+    def test_not_found(self):
+        ed = editor("abc", "/zzz<enter>")
+        self.assertEqual(ed.msg[1], "error")
+        self.assertEqual((ed.r, ed.c), (0, 0))
+
+
+class Commands(unittest.TestCase):
+    def test_replace(self):
+        self.assertEqual(text(editor("a a\na", ":s/a/b/<enter>")), "b a\na")
+        self.assertEqual(text(editor("a a\na", ":%s/a/b/g<enter>")), "b b\nb")
+        self.assertEqual(text(editor("ab", r":s/(a)(b)/\2\1&/<enter>")), "baab")
+
+    def test_replace_in_a_selection(self):
+        self.assertEqual(text(editor("a\na\na", "Vj:s/a/b/<enter>")), "b\nb\na")
+
+    def test_sort_and_delete(self):
+        self.assertEqual(text(editor("c\na\nb", ":sort<enter>")), "a\nb\nc")
+        self.assertEqual(text(editor("a\nb\nc", ":2,3d<enter>")), "a")
+
+    def test_settings(self):
+        ed = editor("x", ":set wrap ts=8<enter>")
+        self.assertTrue(ed.wrap)
+        self.assertEqual(ed.ts, 8)
+        typed(ed, ":set nowrap<enter>")
+        self.assertFalse(ed.wrap)
+        typed(ed, ":set bogus<enter>")
+        self.assertEqual(ed.msg[1], "error")
+
+    def test_not_a_command(self):
+        ed = editor("x", ":frob<enter>")
+        self.assertIn("not a command", ed.msg[0])
+
+    def test_history(self):
+        ed = editor("a\nb\nc", ":2<enter>:<up>")
+        self.assertEqual(ed.line_text, "2")
+
+    def test_hints_follow_what_is_typed(self):
+        ed = editor("x", ":w")
+        shown = [k for k, _ in ed.ex_hints()]
+        self.assertIn("w [file]", shown)
+        self.assertIn("wq", shown)
+        self.assertNotIn("sort", shown)
+
+    def test_tab_completes_a_command(self):
+        ed = editor("x", ":so<tab>")
+        self.assertEqual(ed.line_text, "sort")
+
+
+class Files(unittest.TestCase):
+    def path(self, name, data=None):
+        p = os.path.join(TMP, name)
+        if data is not None:
+            with open(p, "wb") as f:
+                f.write(data)
+        return p
+
+    def test_line_endings_and_the_last_newline_are_kept(self):
+        for data in (b"a\r\nb\r\n", b"a\nb", b"\xef\xbb\xbfa\nb\n"):
+            p = self.path("keep.txt", data)
+            ed = ve.Editor(p)
+            typed(ed, "x:w<enter>")
+            with open(p, "rb") as f:
+                got = f.read()
+            self.assertEqual(got, data.replace(b"a", b"", 1), data)
+
+    def test_bytes_that_are_not_utf8_come_back_as_they_were(self):
+        p = self.path("latin.txt", b"caf\xe9\nx\n")
+        ed = ve.Editor(p)
+        typed(ed, "jx:w<enter>")
+        with open(p, "rb") as f:
+            self.assertEqual(f.read(), b"caf\xe9\n\n")
+
+    def test_saving_leaves_no_file_behind_and_keeps_permissions(self):
+        p = self.path("perm.sh", b"echo\n")
+        os.chmod(p, 0o755)
+        ed = ve.Editor(p)
+        typed(ed, "Ahi<esc>:w<enter>")
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o755)
+        self.assertEqual([n for n in os.listdir(TMP) if n.endswith(".ve")], [])
+
+    def test_a_file_changed_on_disk_is_not_saved_over(self):
+        p = self.path("disk.txt", b"one\n")
+        ed = ve.Editor(p)
+        typed(ed, "x")
+        with open(p, "w") as f:
+            f.write("someone else\n")
+        os.utime(p, (time.time() + 5, time.time() + 5))
+        typed(ed, ":w<enter>")
+        self.assertIn("changed on disk", ed.msg[0])
+        with open(p) as f:
+            self.assertEqual(f.read(), "someone else\n")
+        typed(ed, ":w!<enter>")
+        with open(p) as f:
+            self.assertEqual(f.read(), "ne\n")
+
+    def test_a_new_file(self):
+        p = os.path.join(TMP, "new.py")
+        ed = ve.Editor(p)
+        self.assertEqual(ed.lines, [""])
+        self.assertFalse(os.path.exists(p))
+        typed(ed, "iprint(1)<esc><ctrl-s>")
+        with open(p) as f:
+            self.assertEqual(f.read(), "print(1)\n")
+        self.assertFalse(ed.modified)
+
+    def test_save_as(self):
+        ed = editor("hi")
+        typed(ed, ":w %s<enter>" % os.path.join(TMP, "as.txt"))
+        self.assertTrue(os.path.exists(os.path.join(TMP, "as.txt")))
+        self.assertEqual(ed.path, os.path.join(TMP, "as.txt"))
+
+    def test_a_binary_file_is_not_opened(self):
+        with self.assertRaises(ValueError):
+            ve.Editor(self.path("bin.dat", b"\x00\x01\x02"))
+
+    def test_open_another_file(self):
+        p = self.path("other.txt", b"other\n")
+        ed = editor("x", "ihi<esc>:e %s<enter>" % p)
+        self.assertIn("not saved", ed.msg[0])
+        typed(ed, ":e! %s<enter>" % p)
+        self.assertEqual(ed.lines, ["other"])
+
+    def test_where_you_were_is_kept(self):
+        p = self.path("place.txt", b"a\nb\nc\n")
+        ve.keep_place(p, 2, 0)
+        self.assertEqual(ve.read_places()[p], [2, 0])
+
+    def test_arguments(self):
+        p = self.path("args.txt", b"x\n")
+        self.assertEqual(ve.parse_args([p + ":12"]), (p, 12))
+        self.assertEqual(ve.parse_args(["+3", p]), (p, 3))
+        self.assertEqual(ve.parse_args([p]), (p, None))
+
+
+class Leaving(unittest.TestCase):
+    def test_nothing_changed_leaves_at_once(self):
+        self.assertTrue(editor("x", ":q<enter>").quit)
+        self.assertTrue(editor("x", "<ctrl-c>").quit)
+
+    def test_unsaved_work_is_not_thrown_away(self):
+        ed = editor("x", "dd:q<enter>")
+        self.assertFalse(ed.quit)
+        self.assertIn(":q!", ed.msg[0])
+        self.assertTrue(typed(ed, ":q!<enter>").quit)
+
+    def test_ctrl_c_asks_and_a_quick_enter_is_no_answer(self):
+        ed = editor("x", "dd<ctrl-c>")
+        self.assertEqual(ed.confirm, "quit")
+        ed.key("enter")                           # (at once: a double press)
+        self.assertFalse(ed.quit)
+        ed.confirm_at -= 1
+        ed.key("n")
+        self.assertFalse(ed.quit)
+        self.assertIsNone(ed.confirm)
+        typed(ed, "<ctrl-c>")
+        ed.confirm_at -= 1
+        ed.key("y")
+        self.assertTrue(ed.quit)
+
+
+class Colours(unittest.TestCase):
+    def styles(self, lang, line, state=None):
+        spans, state = ve.highlight(ve.LANGS[lang], line, state)
+        return {line[s:e]: style for s, e, style in spans}, state
+
+    def test_python(self):
+        got, _ = self.styles("python", 'def go(x): return "hi"  # done')
+        self.assertEqual(got["def"], "kw")
+        self.assertEqual(got["go"], "fn")
+        self.assertEqual(got['"hi"'], "str")
+        self.assertEqual(got["# done"], "com")
+
+    def test_a_string_running_on_to_the_next_lines(self):
+        _, state = self.styles("python", 'x = """start')
+        self.assertEqual(state, ("str", '"""'))
+        got, state = self.styles("python", 'end""" + y', state)
+        self.assertEqual(got['end"""'], "str")
+        self.assertIsNone(state)
+
+    def test_others(self):
+        self.assertEqual(self.styles("json", '{"a": 1}')[0]['"a"'], "fn")
+        self.assertEqual(self.styles("markdown", "## Head")[0]["## Head"], "head")
+        self.assertEqual(self.styles("html", '<a href="x">')[0]["<a"], "tag")
+        self.assertEqual(self.styles("shell", "echo $HOME")[0]["$HOME"], "var")
+        self.assertEqual(self.styles("javascript", "/* a */ let")[0]["let"], "kw")
+
+    def test_the_language_from_the_name(self):
+        self.assertEqual(ve.detect_lang("a/b.py"), "python")
+        self.assertEqual(ve.detect_lang("Makefile"), "shell")
+        self.assertEqual(ve.detect_lang("run", "#!/usr/bin/env python3"), "python")
+        self.assertEqual(ve.detect_lang("notes"), "text")
+
+    def test_the_indentation_from_the_text(self):
+        self.assertEqual(ve.detect_indent(["a", "  b", "    c", "  d"]), "  ")
+        self.assertEqual(ve.detect_indent(["a", "\tb"]), "\t")
+        self.assertEqual(ve.detect_indent(["a"]), "    ")
+
+
+class Screen(unittest.TestCase):
+    def test_every_row_fits(self):
+        long = "word " * 60
+        for wrap in (True, False):
+            ed = editor("short\n" + long + "\n\tlast", rows=12, cols=50)
+            ed.wrap = wrap
+            screen, cursor, _ = ed.render()
+            self.assertEqual(len(screen), 12)
+            for row in screen:
+                self.assertLessEqual(ve.cells(plain(row)), 50, row)
+
+    def test_a_long_line_wraps_at_a_word_under_its_indentation(self):
+        ed = editor("    " + "alpha beta gamma delta " * 4, lang="text", cols=40)
+        screen, _, _ = ed.render()
+        rows = [plain(r) for r in screen[1:5]]
+        self.assertTrue(rows[1].startswith(" " * (ed.gutter_width() + 4)))
+        self.assertFalse(rows[0].rstrip().endswith("alph"))
+
+    def test_line_numbers_and_the_line_here(self):
+        ed = editor("a\nb\nc", "j")
+        screen, cursor, _ = ed.render()
+        self.assertIn("2", plain(screen[2]))
+        self.assertIn(ve.UI["num-here"], screen[2])
+        self.assertEqual(cursor, (3, ed.gutter_width() + 1))
+
+    def test_the_bottom_line_says_the_mode_and_keys(self):
+        ed = editor("a")
+        bottom = plain(ed.render()[0][-1])
+        self.assertIn("NORMAL", bottom)
+        self.assertIn("? keys", bottom)
+        typed(ed, "i")
+        self.assertIn("INSERT", plain(ed.render()[0][-1]))
+
+    def test_the_top_line_says_the_file_and_when_it_is_changed(self):
+        ed = editor("a")
+        self.assertNotIn("●", plain(ed.render()[0][0]))
+        typed(ed, "x")
+        self.assertIn("●", plain(ed.render()[0][0]))
+
+    def test_stopping_after_an_operator_shows_what_can_follow(self):
+        ed = editor("a b c", "d")
+        screen, _, _ = ed.render(now=ed.last_key_at + 0.1)
+        self.assertFalse(any("delete what" in plain(r) for r in screen))
+        screen, _, _ = ed.render(now=ed.last_key_at + 1)
+        self.assertTrue(any("delete what" in plain(r) for r in screen))
+        self.assertTrue(any("iw" in plain(r) for r in screen))
+
+    def test_the_command_line_shows_its_commands(self):
+        ed = editor("a", ":")
+        screen, cursor, shape = ed.render()
+        self.assertTrue(any("save and leave" in plain(r) for r in screen))
+        self.assertEqual(shape, "bar")
+        self.assertEqual(cursor[0], ed.rows)
+
+    def test_matches_are_lit(self):
+        ed = editor("foo bar foo", "/foo<enter>")
+        screen, _, _ = ed.render()
+        self.assertEqual(screen[1].count(ve.BG["match"]), 2)
+
+    def test_spaces_at_the_end_show(self):
+        ed = editor("x   \ny")
+        ed.r = 1
+        self.assertIn("·", plain(ed.render()[0][1]))
+
+    def test_a_click_puts_the_cursor_there(self):
+        ed = editor("abc\ndefgh")
+        ed.render()
+        ed.key(("mouse", "press", 3, ed.gutter_width() + 3))
+        self.assertEqual((ed.r, ed.c), (1, 2))
+
+    def test_a_drag_selects(self):
+        ed = editor("abcdef")
+        ed.render()
+        g = ed.gutter_width()
+        ed.key(("mouse", "press", 2, g + 1))
+        ed.key(("mouse", "drag", 2, g + 4))
+        self.assertEqual(ed.mode, "visual")
+        self.assertEqual(ed.selection()[:4], (0, 0, 0, 4))
+
+    def test_the_keys_screen_names_each_group_once(self):
+        ed = editor("a", "?")
+        lines = [plain(x).strip() for x in ed.help_lines()]
+        for group in ("Moving", "Changing", "Selecting", "Searching", "Files"):
+            self.assertEqual(lines.count(group), 1)
+        typed(ed, "q")
+        self.assertIsNone(ed.help_top)
+
+    def test_a_tiny_window(self):
+        ed = editor("a", rows=3, cols=20)
+        self.assertIn("too small", ed.render()[0][0])
+
+    def test_scrolling_keeps_the_cursor_in_view(self):
+        ed = editor("\n".join(str(i) for i in range(200)), rows=12)
+        typed(ed, "<ctrl-d><ctrl-d>")
+        ed.render()
+        self.assertTrue(ed.top <= ed.r < ed.top + ed.text_rows())
+        typed(ed, "G")
+        ed.render()
+        self.assertTrue(ed.top <= ed.r < ed.top + ed.text_rows())
+
+
+if __name__ == "__main__":
+    unittest.main()
