@@ -27,6 +27,15 @@ jobs:
           "$PREFIX/bin/ve" --version
           sh install.sh --uninstall
           test ! -e "$PREFIX/bin/ve"
+      - name: The same through a pipe, from another folder
+        if: runner.os != 'Windows'
+        run: |
+          export PREFIX="$HOME/ve-pipe" VE_URL="file://$PWD"
+          mkdir empty && cd empty && echo 'print("not me")' > ve.py
+          cat ../install.sh | sh
+          "$PREFIX/bin/ve" --version | grep '^ve '
+          cat ../install.sh | sh -s -- --uninstall
+          test ! -e "$PREFIX/bin/ve"
       - name: Install, run, uninstall (Windows)
         if: runner.os == 'Windows'
         shell: powershell

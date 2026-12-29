@@ -37,26 +37,24 @@ Stay with Vim or Neovim if you need splits, macros, several files at once or a p
 
 Needs Python 3.8 or newer.
 
-### Windows
+**Linux and macOS**
 
 ```
-git clone https://github.com/mudiadamz/ve.git
-cd ve
-powershell -ExecutionPolicy Bypass -File install.ps1
+curl -fsSL https://raw.githubusercontent.com/mudiadamz/ve/main/install.sh | sh
 ```
 
-### Linux and macOS
+**Windows** (PowerShell)
 
 ```
-git clone https://github.com/mudiadamz/ve.git
-cd ve
-sh install.sh
+irm https://raw.githubusercontent.com/mudiadamz/ve/main/install.ps1 | iex
 ```
 
 Then open a **new** terminal and type `ve --tutor`.
 
-- **Update**: `git pull`, then the install line again.
-- **Remove**: `powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`, or `sh install.sh --uninstall`. Your settings stay.
+- **For you alone**: no administrator, no sudo. It goes in `~/.local`, or `%LOCALAPPDATA%\Programs\ve` on Windows.
+- **Look before you run it**: [install.sh](install.sh), [install.ps1](install.ps1). Or `git clone` this repository and run the one in it.
+- **Update**: the same line again.
+- **Remove**: `curl -fsSL https://raw.githubusercontent.com/mudiadamz/ve/main/install.sh | sh -s -- --uninstall`, or on Windows `powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\Programs\ve\install.ps1" -Uninstall`. Your settings stay.
 - **Without Python, on Windows**: `pip install pyinstaller` and `python build.py` make `dist/ve-VERSION-windows-x64.zip`, a `ve.exe` for PCs that have no Python. Unpack it there and run its `install.ps1`. It is not signed, so Windows may warn the first time.
 
 ## The first five minutes
