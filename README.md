@@ -1,38 +1,45 @@
 # ve
 
-A text editor for the terminal, with Vim's keys and easier to read.
+A text editor for the terminal, with Vim's keys and easier to read. One Python file, nothing to install beside it.
+
+![ve with suggestions and errors in a Python file](https://raw.githubusercontent.com/mudiadamz/ve/main/docs/suggestions.png)
 
 - **Vim's keys as you know them**: motions, operators, text objects, counts, `.`, visual mode, `:s`, search.
 - **It tells you what it is doing**: the mode in colour, the keys worth knowing beside it. Stop after `d` or `c` and it shows what can follow.
+- **Language servers**: errors in the text, what a name is, where it is defined, suggestions as you type.
+- **Runs your code**: `:run` saves the file and runs it.
 - **Easy on the eyes**: soft colours for Python, JavaScript, TypeScript, JSON, Markdown, shell, PowerShell, Java, C, C++, Rust, Go, HTML, CSS, YAML, TOML, SQL and diffs.
-- **Careful with your files**: saved whole or not at all, line endings and encoding kept, a file changed by another program not saved over, unsaved work never thrown away silently.
+- **Careful with your files**: saved whole or not at all, line endings and encoding kept, a file changed by another program not saved over.
+
+Never used Vim? `ve --tutor` teaches the keys in five minutes, and this shows when you stop after `d`:
+
+![What can follow d, shown over the text](https://raw.githubusercontent.com/mudiadamz/ve/main/docs/waiting.png)
 
 ## Install
 
+Needs Python 3.8 or newer.
+
 ### Windows
 
-1. Unpack `ve-VERSION-windows-x64.zip`. It needs nothing else, not even Python.
-2. In that folder, run:
-
-   ```
-   powershell -ExecutionPolicy Bypass -File install.ps1
-   ```
-3. Open a **new** terminal and type `ve --tutor`.
-
-`ve.exe` is not signed, so Windows may warn the first time.
+```
+git clone https://github.com/mudiadamz/ve.git
+cd ve
+powershell -ExecutionPolicy Bypass -File install.ps1
+```
 
 ### Linux and macOS
 
-Needs Python 3.8 or newer.
-
 ```
-tar xzf ve-VERSION.tar.gz
-cd ve-VERSION
+git clone https://github.com/mudiadamz/ve.git
+cd ve
 sh install.sh
 ```
 
-**Update**: the same again, from the newer download.
-**Remove**: `powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`, or `sh install.sh --uninstall`. Your settings stay.
+Then open a **new** terminal and type `ve --tutor`.
+
+- **Update**: `git pull`, then the install line again.
+- **Remove**: `powershell -ExecutionPolicy Bypass -File install.ps1 -Uninstall`, or `sh install.sh --uninstall`. Your settings stay.
+- **Without Python, on Windows**: `pip install pyinstaller` and `python build.py` make `dist/ve-VERSION-windows-x64.zip`, a `ve.exe` for PCs that have no Python. Unpack it there and run its `install.ps1`. It is not signed, so Windows may warn the first time.
 
 ## The first five minutes
 
@@ -111,8 +118,13 @@ A line of yours goes before what ve does by itself, so `run py = py -3.12` works
 
 ## Good to know
 
-- Opened from `lsx`, it keeps lsx's bar along the bottom.
 - One file at a time: no splits, tabs or plugins.
 - On Windows the mouse wheel scrolls; clicking and dragging work on Linux and macOS only, so far.
 - Save before you close the terminal's window: ve cannot ask then, and unsaved text is lost.
 - If ve stops on a bug, your unsaved text is kept beside the file as `NAME.ve-rescue`.
+
+## Working on ve
+
+- Everything is in `ve.py`, standard library only.
+- Tests: `python -m unittest discover -s tests`
+- What is done and what is next: [PLAN.md](PLAN.md)
