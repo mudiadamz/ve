@@ -20,13 +20,15 @@ Never used Vim? `ve --tutor` teaches the keys in five minutes, and this shows wh
 Vim and Neovim are great, and ve keeps their keys. But:
 
 - **They are too complex.** To get colours, suggestions, errors and key hints the way you want them, you pick plugins, a plugin manager and a config to hold them together. In ve they are there from the start; a language server is one install.
-- **ve is easier to make your own.** Settings are plain lines, not a language to learn:
+- **ve is easier to make your own.** Settings are a short YAML file, not a language to learn:
 
-  ```
-  wrap
-  ts=2
-  run dart = dart
-  lsp dart = dart language-server
+  ```yaml
+  wrap: true
+  ts: 2
+  run:
+    dart: dart
+  servers:
+    dart: dart language-server
   ```
 
   Want more than that? The whole editor is one Python file, `ve.py`: change it, start ve again, done.
@@ -117,7 +119,7 @@ All of them have colours. A language that is not here, or a `-`, takes [a line i
 
 ## Language servers
 
-ve uses the same language servers as Neovim and VS Code. Install one, and it starts by itself with the next file you open. [The table above](#supported-languages) says which; `lsp dart = dart language-server` in `:settings` names another. With a TypeScript older than 7, install typescript-language-server too.
+ve uses the same language servers as Neovim and VS Code. Install one, and it starts by itself with the next file you open. [The table above](#supported-languages) says which; `dart: dart language-server` under `servers:` in `:settings` names another. With a TypeScript older than 7, install typescript-language-server too.
 
 | Key | What it does |
 | --- | --- |
@@ -127,13 +129,13 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 | `tab` | while writing: pick a suggestion; `enter` takes it, `ctrl-n` asks for them |
 | `:lsp` | which server helps here, or why none |
 
-- A server runs beside ve while the file is open and can take a few hundred MB of memory. `nolsp` in `:settings` turns them off, `lsp py = off` for one extension.
-- ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (its `node_modules`, or the build files of Rust, Java, Kotlin, C# and Ruby), as it does in other editors. For projects you do not trust: `nolsp`.
+- A server runs beside ve while the file is open and can take a few hundred MB of memory. `lsp: false` in `:settings` turns them off, `py: off` under `servers:` for one extension.
+- ve only starts servers it finds on your PATH, never from the folder you are in. A server may run parts of the project it looks at (its `node_modules`, or the build files of Rust, Java, Kotlin, C# and Ruby), as it does in other editors. For projects you do not trust: `lsp: false`.
 - Taking a suggestion writes the word only; it adds no imports.
 
 ## Formatting
 
-`:format` puts the file in order with the formatter of its language. To have it at each save, take the `#` off `format` in `:settings`.
+`:format` puts the file in order with the formatter of its language. To have it at each save, take the `#` off `format: true` in `:settings`.
 
 | For | Formatter, from your PATH |
 | --- | --- |
@@ -144,40 +146,48 @@ ve uses the same language servers as Neovim and VS Code. Install one, and it sta
 | Java, Kotlin | google-java-format or clang-format, ktfmt |
 | Shell, Lua, TOML | shfmt, stylua, taplo |
 
-- Another one: `fmt sql = sql-formatter -l postgresql` in `:settings`. It gets the text and gives it back in order; a `%` in it is the file's name. `fmt py = off` turns one off.
+- Another one: `sql: sql-formatter -l postgresql` under `formatters:` in `:settings`. It gets the text and gives it back in order; a `%` in it is the file's name. `py: off` turns one off.
 - One change: `u` takes it back.
 - Text it cannot read (a bracket not closed, say) is saved as it is, and ve says why. A formatter has 5 seconds.
-- A formatter reads the project's own settings, and prettier's can be a program: no `format` for projects you do not trust.
+- A formatter reads the project's own settings, and prettier's can be a program: no `format: true` for projects you do not trust.
 
 ## Settings
 
-`:settings` opens your settings: take the `#` off a line, then `:w`. They hold for every file.
+`:settings` opens your settings, `settings.yml`: take the `#` off a line, then `:w`. They hold for every file.
 `:set wrap` and the like change only the file you are in.
 
-| Setting | What it does |
-| --- | --- |
-| `wrap` / `nowrap` | long lines wrapped at a word, or running off the side |
-| `nu` / `rnu` | line numbers, or counted from the line you are on |
-| `ts=4` | how wide a tab is |
-| `sw=4` | spaces for one indentation, in a file that has none yet |
-| `list` / `nolist` | spaces at a line's end shown as dots |
-| `format` / `noformat` | the formatter at each save, or never |
-| `mouse` / `nomouse` | the mouse for ve, or left to the terminal |
+| In `settings.yml` | With `:set` | What it does |
+| --- | --- | --- |
+| `wrap: true` | `wrap` / `nowrap` | long lines wrapped at a word, or running off the side |
+| `nu: true` | `nu` / `nonu` | line numbers |
+| `rnu: true` | `rnu` / `nornu` | line numbers counted from the line you are on |
+| `ts: 4` | `ts=4` | how wide a tab is |
+| `sw: 4` | `sw=4` | spaces for one indentation; in the settings, for a file that has none yet |
+| `list: true` | `list` / `nolist` | spaces at a line's end shown as dots |
+| `lsp: true` | `lsp` / `nolsp` | language servers |
+| `format: true` | `format` / `noformat` | the formatter at each save, or never |
+| `mouse: true` | `mouse` / `nomouse` | the mouse for ve, or left to the terminal |
+
+The settings were plain lines in `settings.txt` before. That file still counts until there is a `settings.yml`; `:settings`, then `:w` makes one from it.
 
 ### Other file extensions
 
-In `:settings`, one a line:
+In `:settings`, by extension:
 
-```
-ext dart = java                    .dart files get the colours of Java
-run dart = dart                    what :run does with them; the file goes on the end
-run lua = lua % -v                 or where a % stands
-lsp dart = dart language-server    their language server
-fmt sql = sql-formatter            their formatter, at each save
+```yaml
+languages:
+  dart: java                    # .dart files get the colours of Java
+run:
+  dart: dart                    # what :run does with them; the file goes on the end
+  lua: lua % -v                 # or where a % stands
+servers:
+  dart: dart language-server    # their language server
+formatters:
+  sql: sql-formatter            # their formatter, at each save
 ```
 
-Languages for `ext`: python, javascript, json, shell, powershell, java, kotlin, c, csharp, rust, go, php, ruby, lua, css, yaml, ini, sql, markdown, html, diff, text.
-A line of yours goes before what ve does by itself, so `run py = py -3.12` works too.
+Names for `languages:`: python, javascript, json, shell, powershell, java, kotlin, c, csharp, rust, go, php, ruby, lua, css, yaml, ini, sql, markdown, html, diff, text.
+A line of yours goes before what ve does by itself, so `py: py -3.12` under `run:` works too.
 
 `NO_COLOR=1` turns the colours off.
 

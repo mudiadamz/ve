@@ -34,7 +34,8 @@ And it tells you what it is doing:
     - stop after a key that waits for more (d, c, y, g, z, f, an i or a in
       d i ...) and what can follow it shows at the bottom;
     - type : and the commands that start so show over the line, with
-      what each does; tab completes a command or a file's name;
+      what each does; down goes into them, up and down choose one; tab
+      completes a command or a file's name;
     - the mouse: a click puts the cursor there, a drag selects, the wheel
       scrolls (on Windows the wheel only, so far);
     - ctrl-s saves in any mode; ctrl-c leaves (asking first if there is
@@ -55,17 +56,18 @@ any command so, % in it the file's name. Both run in the file's folder.
 With a language server on PATH (pyright for Python, clangd for C, gopls for
 Go ...: :lsp names the one a file wants) ve marks problems in the text, ]d and [d go from one to the next, K explains the name under
 the cursor, gd goes to where it is defined and ctrl-o back, and suggestions
-show as you type: tab picks one, enter takes it. "lsp dart = COMMAND" in the
-settings names another one; "nolsp" there turns them off.
+show as you type: tab picks one, enter takes it. "dart: COMMAND" under
+servers: in the settings names another one; "lsp: false" there turns them off.
 
 :format puts the file in order with its language's formatter, when that is on
-PATH (ruff, prettier, gofmt, rustfmt, clang-format ...). "format" in the
-settings does it at each save; "fmt dart = dart format" names another one.
+PATH (ruff, prettier, gofmt, rustfmt, clang-format ...). "format: true" in the
+settings does it at each save; "dart: dart format" under formatters: names
+another one.
 
-Settings you want every time (:set wrap, rnu, ts=2 ...) go in a file, one
-a line: :settings opens it. There you also say what ve does with an
-extension it does not know: "ext dart = java" colours .dart files as Java,
-and "run dart = dart" is what :run does with them.
+Settings you want every time go in a file, settings.yml (wrap: true, ts: 2
+...): :settings opens it. There you also say what ve does with an extension it
+does not know: "dart: java" under languages: colours .dart files as Java, and
+"dart: dart" under run: is what :run does with them.
 
 ? in ve: every key. Needs Python 3.8+, nothing else; Windows, macOS, Linux.
 """
@@ -898,6 +900,7 @@ EX_HELP = [
     ("d", "d", "delete the line (or the selected ones)"), ("help", "help [word]", "every key, or those about a word"),
     ("NUMBER", "12", "go to line 12 ($ the last)"),
 ]
+FILE_COMMAND = re.compile(r"^(\s*)(e!?|w!?|saveas|wq)\s+(.*)$")        # those a file's name follows
 SETTINGS = ("wrap", "nowrap", "number", "nonumber", "nu", "nonu", "relativenumber", "norelativenumber", "rnu",
             "nornu", "mouse", "nomouse", "list", "nolist", "ts=", "tabstop=", "sw=", "shiftwidth=",
             "lsp", "nolsp", "format", "noformat")
@@ -962,7 +965,7 @@ KEYS = [
     ("Files", ":q!  ZQ", "leave, throwing away changes"),
     ("Files", ":e file  :e!", "open a file; load this one again"),
     ("Files", "ctrl-g", "the file's name, size, where you are"),
-    ("Commands", ":", "a command (tab completes)"),
+    ("Commands", ":", "a command (tab completes, ↑ ↓ choose)"),
     ("Commands", ":run a b", "save and run the file, with a and b"),
     ("Commands", ":!command", "any shell command (% is the file)"),
     ("Commands", ":12  :$", "go to line 12, the last line"),
@@ -976,8 +979,9 @@ KEYS = [
     ("Settings", ":set ts=4", "tab width"),
     ("Settings", ":set format", "the formatter runs at each save"),
     ("Settings", ":settings", "settings kept for every file"),
-    ("Settings", "ext dart = java", "there: .dart in the colours of Java"),
-    ("Settings", "run dart = dart", "there: what :run does with .dart"),
+    ("Settings", "wrap: true", "there: one a line (it is YAML)"),
+    ("Settings", "languages:", "there, dart: java  colours .dart so"),
+    ("Settings", "run:", "there, dart: dart  is what :run does"),
     ("Help", "?  f1  :help", "this list (/ or :help word: search)"),
 ]
 
@@ -1031,26 +1035,33 @@ def keep_place(path, row, col):
 
 
 SETTINGS_START = """\
-# ve's settings, one a line. Take the # off a line to use it, then :w
-# wrap      long lines wrapped at a word, in every file (nowrap: in none)
-# rnu       line numbers counted from the line you are on
-# nonu      no line numbers
-# nolist    spaces at a line's end not shown as dots
-# nomouse   the mouse left to the terminal
-# nolsp     no language servers (problems, K, gd, suggestions)
-# format    the file put in order by its formatter at each save
-# ts=8      how wide a tab is (4 when not set)
-# sw=2      spaces for one indentation, in a file that has none yet
-#
-# Extensions: which language colours them, and what :run does with them
-# (the file goes on the end, or where a % stands).
-# ext dart = java
-# run dart = dart
-# Its language server, from PATH ("off" for none).
-# lsp dart = dart language-server
-# Its formatter: the text goes in, the text in order comes out ("off" for
-# none). Named here, it runs at each save without the format line too.
-# fmt sql = sql-formatter -l postgresql
+# ve's settings, in YAML. Take the # off a line to use it, then :w
+#wrap: true       # long lines wrapped at a word
+#rnu: true        # line numbers counted from the line you are on
+#nu: false        # line numbers
+#list: false      # spaces at a line's end shown as dots
+#mouse: false     # the mouse for ve, not for the terminal
+#lsp: false       # language servers (problems, K, gd, suggestions)
+#format: true     # the file put in order by its formatter at each save
+#ts: 8            # how wide a tab is (4 when not set)
+#sw: 2            # spaces for one indentation, in a file that has none yet
+
+# By a file's extension. The language whose colours it gets:
+languages:
+#  dart: java
+
+# What :run does with it (the file goes on the end, or where a % stands):
+run:
+#  dart: dart
+
+# Its language server, from PATH (off: none):
+servers:
+#  dart: dart language-server
+
+# Its formatter: the text goes in, the text in order comes out (off: none).
+# Named here, it runs at each save without format: true.
+formatters:
+#  sql: sql-formatter -l postgresql
 """
 
 
@@ -1058,40 +1069,141 @@ def settings_file():
     if os.environ.get("VE_SETTINGS"):
         return os.environ["VE_SETTINGS"]
     if WINDOWS:
-        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ve", "settings.txt")
-    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.txt")
+        return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "ve", "settings.yml")
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "ve", "settings.yml")
 
 
-EXT_LINE = re.compile(r"(ext|run|lsp|fmt)\b(?!-)(?:\s+\.?([\w+-]+)\s*=\s*(\S.*))?")
+def old_settings_file():
+    """Where they were before settings.yml: plain lines, "wrap", "run dart = dart"."""
+    return os.path.splitext(settings_file())[0] + ".txt"
 
 
-def settings_lines():
-    """The settings file's lines; what follows a # is a remark."""
-    try:
-        with open(settings_file(), encoding="utf-8-sig", errors="replace") as f:
-            return [line for line in (x.split("#")[0].strip() for x in f) if line]
-    except OSError:
-        return []
+def settings_text():
+    """The settings file; until there is one, what an old settings.txt says; or ""."""
+    for path, read in ((settings_file(), str), (old_settings_file(), from_old_settings)):
+        try:
+            with open(path, encoding="utf-8-sig", errors="replace") as f:
+                return read(f.read())
+        except OSError:
+            continue
+    return ""
+
+
+SETTING_NAMES = {"wrap": "wrap", "nu": "nu", "number": "nu", "rnu": "rnu", "relativenumber": "rnu", "list": "list",
+                 "mouse": "mouse", "lsp": "lsp", "format": "format", "ts": "ts", "tabstop": "ts", "sw": "sw",
+                 "shiftwidth": "sw"}
+BY_EXTENSION = ("languages", "run", "servers", "formatters")
+YES, NO = ("true", "yes", "on"), ("false", "no", "off")
+YML_LINE = re.compile(r"""(\s*)("[^"]*"|'[^']*'|[^\s:#"'][^:]*?)\s*:(?:\s+(.*))?$""")
+
+
+def yml_value(text):
+    """A YAML value without its quotes and the remark after it. What a quote
+    only starts ("C:\\My Tools\\x.exe" -f) is taken as it is written."""
+    m = re.match(r"""(?:'((?:[^']|'')*)'|"((?:[^"\\]|\\.)*)")\s*(?:\s#.*)?$""", text)
+    if m:
+        return m.group(1).replace("''", "'") if m.group(1) is not None else re.sub(r'\\(["\\])', r"\1", m.group(2))
+    return "" if text.startswith("#") else re.split(r"\s+#", text)[0].strip()
+
+
+def yml_written(value):
+    """A value as YAML takes it: in quotes when it has to be."""
+    if re.match(r"""[\s"'{}\[\]&*!|>%@`#,?:-]""", value) or re.search(r":(\s|$)|\s#|\s$", value):
+        return "'" + value.replace("'", "''") + "'"
+    return value
+
+
+def parse_settings(text):
+    """What the settings say: (["wrap", "ts=2"] as :set takes them, {"run":
+    {"dart": "dart"} ...} a dict for each of BY_EXTENSION, the first line that
+    is wrong and why, or ""). The part of YAML they need: names and values, a
+    name with lines under it, remarks, quotes."""
+    options, by_ext, wrong, under = [], {name: {} for name in BY_EXTENSION}, [], None
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = raw.rstrip()
+        if not line.strip() or line.lstrip().startswith("#") or line in ("---", "..."):
+            continue
+
+        def bad(why):
+            wrong.append("line %d, %s: %s" % (n, line.strip(), why))
+        m = YML_LINE.match(line)
+        if not m:
+            bad("write it as  wrap: true  (a space after the colon)")
+            continue
+        name, value = m.group(2).strip("\"'"), yml_value(m.group(3) or "")
+        if m.group(1) and under:
+            ext = name.lstrip(".").lower()
+            if not value:
+                bad("nothing after the colon")
+            elif under == "languages" and value.lower() not in LANGS:
+                bad("no language %s (there are %s)" % (value, " ".join(sorted(LANGS))))
+            elif under == "languages":
+                by_ext[under][ext] = value.lower()
+            else:
+                by_ext[under][ext] = "off" if under != "run" and value.lower() in NO else value
+            continue
+        under = None
+        if name in BY_EXTENSION:
+            if value and value != "{}":
+                bad("the extensions go on lines of their own under it:  dart: ...")
+            under = name
+        elif name not in SETTING_NAMES:
+            if name.startswith("no") and name[2:] in SETTING_NAMES:
+                bad("write it as  %s: false" % name[2:])
+            elif m.group(1):
+                bad("take the # off the line it belongs under")
+            else:
+                bad("not a setting (there are %s)" % " ".join(dict.fromkeys(list(SETTING_NAMES.values()) + list(BY_EXTENSION))))
+        elif SETTING_NAMES[name] in ("ts", "sw"):
+            if value.isdigit():
+                options.append("%s=%s" % (SETTING_NAMES[name], value))
+            else:
+                bad("a number goes there")
+        elif value.lower() in YES + NO:
+            options.append(("" if value.lower() in YES else "no") + SETTING_NAMES[name])
+        else:
+            bad("true or false goes there")
+    return options, by_ext, wrong[0] if wrong else ""
+
+
+OLD_LINE = re.compile(r"(ext|run|lsp|fmt)\b(?!-)\s+\.?([\w+-]+)\s*=\s*(\S.*)$")
+
+
+def from_old_settings(text):
+    """An old settings.txt as settings.yml says it: SETTINGS_START with what
+    was set there set."""
+    lines = SETTINGS_START.split("\n")
+    for line in (x.split("#")[0].strip() for x in text.split("\n")):
+        m = OLD_LINE.match(line)
+        if m:
+            kind, ext, value = m.groups()
+            at = lines.index(dict(ext="languages", run="run", lsp="servers", fmt="formatters")[kind] + ":")
+            lines.insert(at + 1, "  %s: %s" % (ext.lower(), yml_written(value)))
+            continue
+        # "wrap      long lines wrapped at a word": what stood after a gap was
+        # a remark, unless it was all settings (ve's own file was written so)
+        first, *rest = re.split(r"\s{2,}|\t", line, maxsplit=1)
+        words = first.split()
+        if rest and all(re.match(r"(no)?(%s)(=\d+)?$" % "|".join(SETTING_NAMES), w) for w in rest[0].split()):
+            words += rest[0].split()
+        for word in words:
+            if word == "set":
+                continue
+            name, _, value = word.partition("=")
+            if name not in SETTING_NAMES and name[:2] == "no" and name[2:] in SETTING_NAMES:
+                name, value = name[2:], "false"
+            new = "%s: %s" % (SETTING_NAMES.get(name, name), value or "true")
+            at = next((i for i, x in enumerate(lines) if re.match("#?%s:" % re.escape(new.split(":")[0]), x)), None)
+            if at is None:
+                lines.insert(lines.index(""), new)
+            else:                                   # (its remark stays, where it stood)
+                lines[at] = new.ljust(17) + " " + lines[at][lines[at].index("  #"):].strip()
+    return "\n".join(lines)
 
 
 def read_settings():
-    """The settings kept for every file: ["wrap", "ts=2"]. A "set" before
-    one, as in a .vimrc, is fine."""
-    words = []
-    for line in settings_lines():
-        if line != "lsp" and EXT_LINE.match(line):
-            continue
-        # "wrap      long lines wrapped at a word": what stands after a gap is
-        # a remark, unless it is all settings (ve's own file is written so)
-        first, *rest = re.split(r"\s{2,}|\t", line, maxsplit=1)
-        words += first.split()
-        if rest and all(is_setting(w) for w in rest[0].split()):
-            words += rest[0].split()
-    return [w for w in words if w != "set"]
-
-
-def is_setting(word):
-    return word in SETTINGS or bool(re.match(r"(ts|tabstop|sw|shiftwidth)=\d+$", word))
+    """The settings kept for every file, as :set takes them: ["wrap", "ts=2"]."""
+    return parse_settings(settings_text())[0]
 
 
 def read_extensions():
@@ -1099,26 +1211,14 @@ def read_extensions():
     {"dart": "dart run"} what runs them, what is wrong with a line or "",
     {"dart": "dart language-server"} their server, {"sql": "sql-formatter"}
     their formatter)."""
-    langs, runs, wrong, servers, formatters = {}, {}, "", {}, {}
-    for line in settings_lines():
-        m = EXT_LINE.match(line)
-        if not m or line == "lsp":                  # (lsp alone: the setting, on)
-            continue
-        kind, ext, value = m.groups()
-        if not ext:
-            wrong = "%s: write it as %s" % (line, {"ext": "ext dart = java", "run": "run dart = dart"}.get(
-                kind, kind + " dart = COMMAND"))
-        elif kind == "run":
-            runs[ext.lower()] = value
-        elif kind == "lsp":
-            servers[ext.lower()] = value
-        elif kind == "fmt":
-            formatters[ext.lower()] = value
-        elif value.lower() in LANGS:
-            langs[ext.lower()] = value.lower()
-        else:
-            wrong = "%s: no language %s (there are %s)" % (line, value, " ".join(sorted(LANGS)))
-    return langs, runs, wrong, servers, formatters
+    _, by, wrong = parse_settings(settings_text())
+    return by["languages"], by["run"], wrong, by["servers"], by["formatters"]
+
+
+def own_words(command):
+    """A command of the settings as words; one that is a file's whole name
+    is that file, spaces and all. ValueError: a quote is not closed."""
+    return [command] if os.path.isfile(command) else unquoted(shlex.split(command, posix=not WINDOWS))
 
 
 def ext_of(path):
@@ -1272,7 +1372,7 @@ def runner(path, first_line=""):
     own = read_extensions()[1].get(ext_of(path))
     if own:
         try:
-            words = unquoted(shlex.split(own, posix=not WINDOWS))
+            words = own_words(own)
         except ValueError:
             return None, "your settings: a quote is not closed: %s" % own
         found = shutil.which(words[0])
@@ -1326,7 +1426,7 @@ def runner(path, first_line=""):
         ways = (["lua"], ["luajit"])
     else:
         if ext:
-            return None, "no way known to run it: put  run %s = COMMAND  in :settings, or use :!command" % ext[1:]
+            return None, "no way known to run it: put  %s: COMMAND  under run: in :settings, or use :!command" % ext[1:]
         return None, "no way known to run this file: :!command runs it your way"
     for way in ways:
         found = shutil.which(way[0])
@@ -1521,7 +1621,7 @@ def formatter(path, lang):
     kind = served_as(path, lang) or ext
     if own:
         try:
-            ways = (unquoted(shlex.split(own, posix=not WINDOWS)),)
+            ways = (own_words(own),)
         except ValueError:
             return None, "your settings: a quote is not closed: %s" % own
     else:
@@ -1532,7 +1632,7 @@ def formatter(path, lang):
             return [path if w == "%" else w for w in cmd], tool_name(words[0])
     if ways:
         return None, "%s is not on PATH" % " or ".join(w[0] for w in ways)
-    return None, "no formatter for .%s files: put  fmt %s = COMMAND  in :settings" % (ext, ext) if ext else "no formatter for this file"
+    return None, "no formatter for .%s files: put  %s: COMMAND  under formatters: in :settings" % (ext, ext) if ext else "no formatter for this file"
 
 
 def formatted(cmd, lines, folder):
@@ -1866,7 +1966,7 @@ class Code:
             return None, "your settings turn it off for .%s files" % ext
         if own:
             try:
-                words = unquoted(shlex.split(own, posix=not WINDOWS))
+                words = own_words(own)
             except ValueError:
                 return None, "your settings: a quote is not closed: %s" % own
             cmd = server_command(words)
@@ -1882,7 +1982,7 @@ class Code:
                 return cmd, words[0].replace("-langserver", "")
         if kind in SERVERS:
             return None, "no language server for it here: " + SERVER_INSTALL[kind]
-        return None, "no language server for .%s files: put  lsp %s = COMMAND  in :settings" % (ext, ext) if ext else \
+        return None, "no language server for .%s files: put  %s: COMMAND  under servers: in :settings" % (ext, ext) if ext else \
             "no language server for this file"
 
     def attach(self, ed):
@@ -2060,6 +2160,7 @@ class Editor:
         self.line_text, self.line_at, self.line_kind = "", 0, ":"
         self.history = {":": [], "/": []}
         self.hist_at = None
+        self.choosing = None                    # up and down on a : line (choose)
         self.completing = None
         self.anchor, self.last_visual = None, None
         self.last_find = None
@@ -2098,8 +2199,7 @@ class Editor:
         for opt in read_settings():
             if opt.startswith(("sw=", "shiftwidth=")) and any(x[:1] in (" ", "\t") and x.strip() for x in self.lines[:5000]):
                 continue                            # (the file has its own indentation)
-            if not self.set_option(opt):
-                msg = ("your settings: %s is not one · :settings opens them" % opt, "error")
+            self.set_option(opt)
         wrong = read_extensions()[2]
         if wrong:
             msg = ("your settings: " + wrong, "error")
@@ -3680,7 +3780,7 @@ class Editor:
     def open_line_editor(self, kind, text=""):
         self.mode = "command" if kind == ":" else "search"
         self.line_kind, self.line_text, self.line_at = kind, text, len(text)
-        self.hist_at, self.completing = None, None
+        self.hist_at, self.completing, self.choosing = None, None, None
         if kind == "/":
             self.search_origin = (self.r, self.c, self.top)
 
@@ -3698,8 +3798,10 @@ class Editor:
         if k == "enter":
             self.close_line_editor(True)
             return
-        if k != "tab":
+        if k not in ("tab", "shift-tab", "up", "down"):
             self.completing = None
+        if k not in ("up", "down"):
+            self.choosing = None
         if k == "backspace":
             if not text:
                 self.close_line_editor(False)
@@ -3723,6 +3825,8 @@ class Editor:
             while j > 0 and not text[j - 1].isspace() and text[j - 1] not in "/":
                 j -= 1
             self.line_text, self.line_at = text[:j] + text[at:], j
+        elif k in ("up", "down") and self.line_kind == ":":
+            self.choose(1 if k == "down" else -1)
         elif k in ("up", "down"):
             hist = self.history[self.line_kind]
             if hist:
@@ -3733,6 +3837,8 @@ class Editor:
                 self.line_at = len(self.line_text)
         elif k == "tab" and self.line_kind == ":":
             self.complete()
+        elif k == "shift-tab" and self.completing:
+            self.complete(-1)
         elif is_char(k):
             self.line_text, self.line_at = text[:at] + k + text[at:], at + 1
         self.line_changed()
@@ -3776,7 +3882,8 @@ class Editor:
             self.search_origin = None
             self.clamp()
             return
-        if run and text.strip():
+        text = text.strip()
+        if run and text:
             hist = self.history[":"]
             if text in hist:
                 hist.remove(text)
@@ -3785,37 +3892,86 @@ class Editor:
 
     def ex_hints(self):
         """What shows over the command line as you type: [(key, what)]."""
-        text = self.line_text.lstrip()
         if self.completing and self.completing[1]:
+            top = max(0, self.completing[2] - 23)
             return [(os.path.basename(p.rstrip(os.sep)) + (os.sep if os.path.isdir(p) else ""), "")
-                    for p in self.completing[1][:24]]
-        word = re.match(r"[%'<>,.$\d]*([a-zA-Z!]*)", text)
-        name = word.group(1) if word else ""
-        if re.match(r"^\d+$", text) or text == "$":
-            return [(text, "go to line %s" % ("the last" if text == "$" else text))]
-        if text.startswith(("s/", "%s/", "'<,'>s/")) or re.match(r"^[%'<>,.$\d]*s[/#|]", text):
-            return [("s/this/that/g", "replace this with that: g every one on the line, i any case"),
-                    ("\\1 &", "in that: the first (bracketed) part found, all that was found")]
-        if name.startswith("set") and " " in text:
-            arg = text.split(None, 1)[1] if len(text.split(None, 1)) > 1 else ""
-            return [(s, "") for s in SETTINGS if s.startswith(arg)][:12]
-        if text.startswith("!"):
-            return [(usage, what) for key, usage, what in EX_HELP if key == "!"]
-        return [(usage, what) for key, usage, what in EX_HELP
-                if not name or key.startswith(name) or (key == "NUMBER" and not name)][:20]
+                    for p in self.completing[1][top:top + 24]]
+        return [(key, what) for key, what, _ in self.command_rows(
+            self.choosing["text"] if self.choosing else self.line_text)]
 
-    def complete(self):
+    def lit_hint(self):
+        """Which of ex_hints is the one chosen, or None."""
+        if self.completing and self.completing[1]:
+            return min(self.completing[2], 23)
+        if self.choosing and self.choosing["at"] > 0:
+            return self.choosing["rows"][self.choosing["at"] - 1][0]
+        return None
+
+    def command_rows(self, text):
+        """The commands (or settings) a : line may become: [(key, what it
+        does, the line it makes, None where there is none to choose)]."""
+        text = text.lstrip()
+        word = re.match(r"([%'<>,.$\d]*)([a-zA-Z!]*)", text)
+        lines, name = word.groups()
+        if re.match(r"^\d+$", text) or text == "$":
+            return [(text, "go to line %s" % ("the last" if text == "$" else text), None)]
+        if text.startswith(("s/", "%s/", "'<,'>s/")) or re.match(r"^[%'<>,.$\d]*s[/#|]", text):
+            return [("s/this/that/g", "replace this with that: g every one on the line, i any case", None),
+                    ("\\1 &", "in that: the first (bracketed) part found, all that was found", None)]
+        if name.startswith("set") and " " in text:
+            head, arg = re.match(r"(\S+\s+)(.*)", text).groups()
+            return [(s, "", head + s) for s in SETTINGS if s.startswith(arg)][:12]
+        if text.startswith("!"):
+            return [(usage, what, None) for key, usage, what in EX_HELP if key == "!"]
+
+        def line(key):
+            if key == "NUMBER" or (lines and key == "%s"):
+                return None
+            return lines + key + ("/" if key in ("s", "%s") else
+                                  " " if key in ("w", "e", "run", "set", "help") else "")
+        return [(usage, what, line(key)) for key, usage, what in EX_HELP
+                if not name or key.startswith(name)][:20]
+
+    def choose(self, step):
+        """Up and down on a : line. Down goes into the list over it, each one
+        put in the line, up comes back out; up from the line as typed goes
+        through the earlier commands that start so, as in Vim. After :e and
+        the like they go through the files, as tab does."""
+        if self.completing:
+            self.complete(step)
+            return
+        if not self.choosing:
+            text = self.line_text
+            older = [x for x in self.history[":"] if x.startswith(text) and x != text]
+            if FILE_COMMAND.match(text) and (step > 0 or not older):
+                self.complete(step)
+                return
+            rows = [(n, line) for n, (_, _, line) in enumerate(self.command_rows(text)) if line]
+            self.choosing = {"text": text, "older": older, "rows": rows, "at": 0}
+        c = self.choosing
+        at = c["at"] + step                     # (0 the line as typed, over it the list, under it the older)
+        if at > len(c["rows"]):
+            at = 0
+        elif at < -len(c["older"]):
+            at = c["at"] if c["older"] else len(c["rows"])
+        c["at"] = at
+        self.line_text = c["rows"][at - 1][1] if at > 0 else c["older"][at] if at < 0 else c["text"]
+        self.line_at = len(self.line_text)
+
+    def complete(self, step=1):
+        """Tab on a : line: a command, or after :e and the like the files that
+        start so, one after the other (step: -1 the other way)."""
         text = self.line_text
-        m = re.match(r"^(\s*)(e!?|w!?|saveas|wq)\s+(.*)$", text)
+        m = FILE_COMMAND.match(text)
         if m:
             if self.completing and self.completing[0] == text and self.completing[1]:
-                options, i = self.completing[1], (self.completing[2] + 1) % len(self.completing[1])
+                options, i = self.completing[1], (self.completing[2] + step) % len(self.completing[1])
             else:
                 import glob
                 partial = os.path.expanduser(m.group(3))
                 base = os.path.dirname(self.path) if self.path and not os.path.isabs(partial) else os.getcwd()
                 options = sorted(glob.glob(os.path.join(base, partial) + "*"))[:200]
-                i = 0
+                i = 0 if step > 0 else len(options) - 1
                 if not options:
                     self.say("no file starts so", "warn")
                     return
@@ -4106,9 +4262,11 @@ class Editor:
             pass                                    # (:w says what is wrong)
         self.edit(path, force)
         if self.path == os.path.abspath(path) and not os.path.exists(path):
-            self.lines = SETTINGS_START.rstrip("\n").split("\n")
+            old = settings_text()
+            self.lines = (old or SETTINGS_START).rstrip("\n").split("\n")
             self.hl_states, self.hl_valid = [None], 0
-            self.say("your settings: take the # off a line, then :w")
+            self.say("your settings, taken over from settings.txt: :w keeps them here" if old else
+                     "your settings: take the # off a line, then :w")
 
     def edit(self, path, force):
         if not path:
@@ -4650,9 +4808,10 @@ class Editor:
                     out.append(line)
         return out
 
-    def panel(self, title, items, width):
+    def panel(self, title, items, width, lit=None, room=None):
         """The box over the text: a title, then each key and what it does,
-        the keys in a column of their own, in as many columns as fit."""
+        the keys in a column of their own, in as many columns as fit. lit:
+        the one chosen, kept in sight when only room rows show."""
         if not items:
             return []
         kw = max(cells(k) for k, _ in items)
@@ -4662,7 +4821,8 @@ class Editor:
         rows = (len(items) + per - 1) // per
         bg = sgr(UI["panel"])
         lines = [sgr(UI["panel-title"]) + fit(" " + title, width).ljust(width) + OFF]
-        for i in range(rows):
+        top = max(0, lit % rows - room + 2) if lit is not None and room else 0
+        for i in range(top, rows):
             line, used = bg + "  ", 2
             for j in range(per):
                 k = j * rows + i
@@ -4671,8 +4831,11 @@ class Editor:
                 key, what = items[k]
                 what = fit(what, min(ww, width - used - kw - 3))
                 pad = (cw if j < per - 1 else 0) - kw - 2 - cells(what)
-                line += sgr(UI["panel-key"]) + key.ljust(kw) + "  " + sgr(UI["panel-word"]) + what + bg + \
-                    " " * max(0, pad)
+                if k == lit:
+                    line += sgr(UI["PICKED"]) + key.ljust(kw) + "  " + what + OFF + bg + " " * max(0, pad)
+                else:
+                    line += sgr(UI["panel-key"]) + key.ljust(kw) + "  " + sgr(UI["panel-word"]) + what + bg + \
+                        " " * max(0, pad)
                 used += kw + 2 + cells(what) + max(0, pad)
             lines.append(line + " " * max(0, width - used) + OFF)
         return lines
@@ -4711,7 +4874,7 @@ class Editor:
         elif self.mode == "search":
             pairs = [("enter", "stay there"), ("esc", "back"), ("↑ ↓", "earlier searches")]
         elif self.mode == "command":
-            pairs = [("enter", "do it"), ("tab", "complete"), ("esc", "back")]
+            pairs = [("enter", "do it"), ("↑ ↓", "choose"), ("tab", "complete"), ("esc", "back")]
         else:
             pairs = [("i", "write"), ("v", "select"), ("u", "undo"), ("ctrl-s", "save"), (":q", "leave")]
         return pairs + [("?", "keys")] if self.mode in ("normal", "visual", "vline") else pairs
@@ -4826,7 +4989,8 @@ class Editor:
                 [sgr(UI["panel-title"]) + fit(" " + waiting[0] + " ", width).ljust(width) + OFF]
         elif self.mode == "command":
             hints = self.ex_hints()
-            panel = self.panel(": commands" if not self.completing else ": files", hints, width) if hints else None
+            panel = self.panel(": commands" if not self.completing else ": files", hints, width,
+                               self.lit_hint(), max(1, self.text_rows() - 2)) if hints else None
         elif self.popup:
             panel = self.popup_rows(width, max(3, self.text_rows() * 2 // 3))
         elif self.menu and self.menu["shown"] and cursor and self.mode == "insert":

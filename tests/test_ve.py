@@ -20,7 +20,7 @@ BEFORE = {name: os.environ.get(name) for name in ("VE_PLACES", "VE_SETTINGS")}
 
 def setUpModule():
     os.environ["VE_PLACES"] = os.path.join(TMP, "places.json")
-    os.environ["VE_SETTINGS"] = os.path.join(TMP, "settings", "settings.txt")     # (never the user's own)
+    os.environ["VE_SETTINGS"] = os.path.join(TMP, "settings", "settings.yml")     # (never the user's own)
     ve.copy_to_clipboard = lambda text: None          # (never the real clipboard)
 
 
@@ -501,6 +501,52 @@ class Commands(unittest.TestCase):
     def test_history(self):
         ed = editor("a\nb\nc", ":2<enter>:<up>")
         self.assertEqual(ed.line_text, "2")
+
+    def test_down_and_up_choose_a_command(self):
+        ed = editor("x", ":w<down>")
+        self.assertEqual((ed.line_text, ed.line_at, ed.lit_hint()), ("w ", 2, 0))
+        typed(ed, "<down>")
+        self.assertEqual((ed.line_text, ed.lit_hint()), ("wq", 1))
+        self.assertIn("w [file]", [k for k, _ in ed.ex_hints()])            # (the list stays as it was)
+        self.assertIn(ve.sgr(ve.UI["PICKED"]) + "wq", "".join(ed.render()[0]))
+        typed(ed, "<down>")                                                 # past the last: as typed
+        self.assertEqual((ed.line_text, ed.lit_hint()), ("w", None))
+        self.assertEqual(typed(ed, "<up>").line_text, "wq")
+        self.assertEqual(typed(ed, "<up><up>").line_text, "w")
+
+    def test_a_chosen_command_is_done_with_enter(self):
+        self.assertEqual(editor("b\na", ":so<down><enter>").lines, ["a", "b"])
+        self.assertEqual(editor("c\nb\na", "Vj:so<down><enter>").lines, ["b", "c", "a"])
+
+    def test_typing_on_after_choosing(self):
+        ed = editor("x", ":set wr<down>")
+        self.assertEqual(ed.line_text, "set wrap")
+        self.assertIsNone(typed(ed, "<backspace>").choosing)
+        self.assertEqual(ed.line_text, "set wra")
+        self.assertEqual(editor("x", ":s<down>").line_text, "s/")
+
+    def test_up_is_the_earlier_commands_first(self):
+        ed = editor("a\nb\nc", ":2<enter>:set wrap<enter>:")
+        self.assertEqual([typed(ed, k).line_text for k in ("<up>", "<up>", "<up>", "<down>", "<down>")],
+                         ["set wrap", "2", "2", "set wrap", ""])
+        self.assertEqual(typed(ed, "<down>").line_text, "w ")
+        self.assertEqual(editor("x", ":set wrap<enter>:q<up>").line_text, "q!")     # (none starts so: the list)
+
+    def test_every_choice_is_seen_in_a_small_window(self):
+        ed = editor("x", ":", rows=9, cols=40)
+        for _ in range(len(ed.command_rows("")) - 1):
+            typed(ed, "<down>")
+            self.assertIn(ve.sgr(ve.UI["PICKED"]), "".join(ed.render()[0]), ed.line_text)
+
+    def test_down_and_up_go_through_the_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("one.txt", "two.txt", "zed.txt"):
+                open(os.path.join(d, name), "w").close()
+            ed = editor("x", ":")
+            ed.key(("paste", "e " + os.path.join(d, "")))
+            names = [os.path.basename(typed(ed, k).line_text) for k in ("<down>", "<down>", "<up>", "<up>")]
+            self.assertEqual(names, ["one.txt", "two.txt", "one.txt", "zed.txt"])
+            self.assertEqual(ed.lit_hint(), 2)
 
     def test_hints_follow_what_is_typed(self):
         ed = editor("x", ":w")
@@ -1378,85 +1424,124 @@ class Settings(unittest.TestCase):
     def test_none_kept(self):
         self.assertEqual(ve.read_settings(), [])
 
-    def test_remarks_and_set_are_left_out(self):
-        self.keep("# mine\nset rnu  # counted\n\nts=8\n")
-        self.assertEqual(ve.read_settings(), ["rnu", "ts=8"])
+    def wrong(self, words):
+        self.keep(words)
+        ed = editor("a")
+        ed.msg = ("", "")
+        ed.load_settings()
+        return ed
+
+    def test_names_and_values(self):
+        self.keep("---\n# mine\nrnu: true  # counted\n\ntabstop: 8\nwrap: no\n'list': Off\n")
+        self.assertEqual(ve.read_settings(), ["rnu", "ts=8", "nowrap", "nolist"])
 
     def test_they_work_on_a_file(self):
-        self.keep("rnu\nts=8\nwrap\n")
-        ed = editor("a")
-        ed.load_settings()
+        ed = self.wrong("rnu: true\nts: 8\nwrap: true\n")
         self.assertEqual((ed.relative, ed.ts, ed.wrap), (True, 8, True))
         self.assertEqual(ed.msg[0], "")
 
     def test_a_file_keeps_its_own_indentation(self):
-        self.keep("sw=2\n")
+        self.keep("sw: 2\n")
         for text_, indent in (("a", 2), ("if a:\n    b", 4)):
             ed = editor(text_)
             ed.load_settings()
             self.assertEqual(len(ed.indent), indent, text_)
 
-    def test_a_wrong_one_is_named_and_the_rest_work(self):
-        self.keep("rainbow\nrnu\n")
-        ed = editor("a")
-        ed.load_settings()
-        self.assertIn("rainbow", ed.msg[0])
-        self.assertTrue(ed.relative)
+    def test_a_wrong_line_is_named_and_the_rest_work(self):
+        for line, said in (("rainbow: true", "not a setting"), ("wrap", "wrap: true"), ("wrap:true", "a space"),
+                           ("nowrap: true", "wrap: false"), ("wrap: 3", "true or false"), ("ts: wide", "a number"),
+                           ("run: php", "lines of their own"), ("languages:\n  php: klingon", "no language klingon"),
+                           ("run:\n  php:", "nothing after"), ("  dart: java", "take the # off")):
+            ed = self.wrong(line + "\nrnu: true\n")
+            self.assertIn(said, ed.msg[0], line)
+            self.assertIn("line %d" % (line.count("\n") + 1), ed.msg[0])
+            self.assertTrue(ed.relative, line)
+
+    def test_quotes_and_remarks_in_a_value(self):
+        for written, value in (("php -f  # mine", "php -f"), ("'say \"it''s\" %'", 'say "it\'s" %'), ("a#b", "a#b"),
+                               ('"C:\\\\My Tools\\\\x.exe"  # it', "C:\\My Tools\\x.exe"),
+                               ('"C:\\new\\x.exe" -f', '"C:\\new\\x.exe" -f'), ("'# not a remark'", "# not a remark")):
+            self.keep("run:\n  x: " + written + "\n")
+            self.assertEqual(ve.read_extensions()[1:3], ({"x": value}, ""), written)
+            self.assertEqual(ve.yml_value(ve.yml_written(value)), value)
+
+    def test_a_command_that_is_a_file_with_a_space(self):
+        path = os.path.join(TMP, "my tool.exe")
+        open(path, "w").close()
+        self.assertEqual(ve.own_words(path), [path])
+        self.assertEqual(ve.own_words("php -f"), ["php", "-f"])
 
     def test_the_settings_command_starts_the_file_and_saving_uses_it(self):
         ed = editor("a", ":settings<enter>")
         self.assertEqual(ed.path, os.path.abspath(self.file))
+        self.assertEqual(ed.lang.name, "yaml")
         self.assertFalse(ed.modified)
         self.assertFalse(os.path.exists(self.file))
         self.assertEqual(ve.read_settings(), [])
-        typed(ed, "Gornu<esc>")
+        typed(ed, "/#rnu<enter>x")
         self.assertFalse(ed.relative)
-        typed(ed, "0D:s/$/rnu/<enter>:w<enter>")
+        typed(ed, ":w<enter>")
         self.assertEqual(ve.read_settings(), ["rnu"])
         self.assertTrue(ed.relative)
 
-    def test_every_line_of_the_start_is_a_setting(self):
-        options = ve.SETTINGS_START.split("\n#\n")[0].split("\n")[1:]
-        self.assertGreater(len(options), 5)
-        for line in options:
-            self.assertTrue(editor("a").set_option(line.split()[1]), line)
-        self.keep("\n".join(x[2:] for x in ve.SETTINGS_START.split("\n") if x.startswith(("# ext ", "# run ", "# lsp ", "# fmt "))))
-        self.assertEqual(ve.read_extensions(), ({"dart": "java"}, {"dart": "dart"}, "", {"dart": "dart language-server"},
-                                                {"sql": "sql-formatter -l postgresql"}))
-
     def test_the_hash_taken_off_is_all_it_needs(self):
-        for line in ve.SETTINGS_START.split("\n#\n")[0].split("\n")[1:]:
-            self.keep(ve.SETTINGS_START.replace(line, line[1:]))        # (the space after it still there)
-            self.assertEqual(ve.read_settings(), [line.split()[1]])
-            ed = editor("a")
-            ed.msg = ("", "")
-            ed.load_settings()
+        lines = [x for x in ve.SETTINGS_START.split("\n") if re.match(r"#\S|#  \S", x)]
+        self.assertEqual(len(lines), 13)
+        said = []
+        for line in lines:
+            ed = self.wrong(ve.SETTINGS_START.replace(line + "\n", line[1:] + "\n"))
             self.assertEqual(ed.msg[0], "", line)
+            langs, runs, _, servers, formatters = ve.read_extensions()
+            said.append(ve.read_settings() or [langs, runs, servers, formatters])
+        self.assertEqual(said[:9], [["wrap"], ["rnu"], ["nonu"], ["nolist"], ["nomouse"], ["nolsp"], ["format"],
+                                    ["ts=8"], ["sw=2"]])
+        self.assertEqual(said[9:], [[{"dart": "java"}, {}, {}, {}], [{}, {"dart": "dart"}, {}, {}],
+                                    [{}, {}, {"dart": "dart language-server"}, {}],
+                                    [{}, {}, {}, {"sql": "sql-formatter -l postgresql"}]])
 
-    def test_a_remark_after_a_setting(self):
-        self.keep("wrap  rnu\nset ts=2\tnarrow\nnu    all my files\nnolist wrp\n")
-        self.assertEqual(ve.read_settings(), ["wrap", "rnu", "ts=2", "nu", "nolist", "wrp"])
+    def test_an_old_settings_txt_still_counts_until_there_is_a_yml(self):
+        self.keep("")
+        os.remove(self.file)
+        old = ve.old_settings_file()
+        words = ("# wrap      long lines\nset rnu  # counted\nnowrap      long lines wrapped\nts=2  nu\n"
+                 "ext .dart = c   # near enough\nrun dart = \"C:\\My Tools\\dart\" % -v\nlsp py = off\nfmt sql = tool -l x: y\n")
+        with open(old, "w", encoding="utf-8") as f:
+            f.write(words)
+        want = (["nowrap", "rnu", "nu", "ts=2"], ({"dart": "c"}, {"dart": '"C:\\My Tools\\dart" % -v'}, "",
+                                                 {"py": "off"}, {"sql": "tool -l x: y"}))
+        self.assertEqual((ve.read_settings(), ve.read_extensions()), want)
+        ed = editor("a", ":settings<enter>")
+        self.assertIn("settings.txt", ed.msg[0])
+        self.assertIn("nu: true          # line numbers", ed.lines)
+        self.assertFalse(os.path.exists(self.file))                 # (written by :w alone)
+        typed(ed, ":w<enter>")
+        self.assertTrue(os.path.exists(self.file))
+        with open(old, encoding="utf-8") as f:
+            self.assertEqual(f.read(), words)                       # (left as it was)
+        self.assertEqual((ve.read_settings(), ve.read_extensions()), want)
+        self.keep("wrap: true\n")
+        self.assertEqual(ve.read_settings(), ["wrap"])
 
     def test_an_extension_gets_a_language(self):
         path = os.path.join(TMP, "a.DART")
         self.assertEqual(ve.Editor(path).lang.name, "text")
-        self.keep("wrap\next .dart = c   # near enough\next txt=markdown\n")
+        self.keep("wrap: true\nlanguages:\n  .dart: c   # near enough\n  txt: Markdown\nts: 2\n")
         self.assertEqual(ve.Editor(path).lang.name, "c")
         self.assertEqual(ve.Editor(os.path.join(TMP, "a.txt")).lang.name, "markdown")
         self.assertEqual(ve.Editor(os.path.join(TMP, "a.py")).lang.name, "python")
-        self.assertEqual(ve.read_settings(), ["wrap"])
+        self.assertEqual(ve.read_settings(), ["wrap", "ts=2"])
 
     def test_an_extension_gets_a_command(self):
         with mock.patch.object(ve.shutil, "which", lambda name, *a, **kw: "/bin/" + name if name != "gone" else None):
-            self.keep("run php = php -f\nrun lua = lua % --last\nrun py = python3.12\nrun x = gone\n")
+            self.keep("run:\n  php: php -f\n  lua: lua % --last\n  py: python3.12\n  x: gone\n")
             self.assertEqual(ve.runner("/x/a.php")[0], ["/bin/php", "-f", "/x/a.php"])
             self.assertEqual(ve.runner("/x/a.lua")[0], ["/bin/lua", "/x/a.lua", "--last"])
             self.assertEqual(ve.runner("/x/a.py")[0], ["/bin/python3.12", "/x/a.py"])
             self.assertIn("gone", ve.runner("/x/a.x")[1])
-            self.assertIn("run pl = COMMAND", ve.runner("/x/a.pl")[1])
+            self.assertIn("pl: COMMAND  under run:", ve.runner("/x/a.pl")[1])
 
     def test_an_extension_gets_a_server(self):
-        self.keep("lsp php = mine --stdio\nlsp py = off\nnolsp\n")
+        self.keep("servers:\n  php: mine --stdio\n  py: off\nlsp: false\n")
         ed = ve.Editor(os.path.join(TMP, "a.php"))
         with mock.patch.object(ve, "on_path", lambda name: "/bin/" + name):
             self.assertEqual(ve.Code().choose(ed), (["/bin/mine", "--stdio"], "mine"))
@@ -1464,17 +1549,9 @@ class Settings(unittest.TestCase):
         ed.msg = ("", "")
         ed.load_settings()
         self.assertEqual((ed.use_lsp, ed.msg[0]), (False, ""))
-        self.keep("lsp\n")
+        self.keep("lsp: true\n")
         ed.load_settings()
         self.assertEqual((ed.use_lsp, ed.msg[0]), (True, ""))
-
-    def test_an_extension_line_that_is_wrong_is_named(self):
-        for line, said in (("ext php = klingon", "no language klingon"), ("ext php", "ext dart = java"), ("run php =", "run dart = dart")):
-            self.keep(line + "\nrnu\n")
-            ed = editor("a")
-            ed.load_settings()
-            self.assertIn(said, ed.msg[0])
-            self.assertTrue(ed.relative)
 
     def test_unsaved_work_is_not_left_for_them(self):
         ed = editor("a", "x:settings<enter>")
