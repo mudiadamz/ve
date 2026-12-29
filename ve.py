@@ -65,7 +65,7 @@ import time
 import traceback
 import unicodedata
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 WINDOWS = os.name == "nt"
 MAC = sys.platform == "darwin"
 E = "\033"
@@ -3178,11 +3178,17 @@ class Editor:
                 return 1
             ind = len(line) - len(line.lstrip(" \t"))
             return len(self.wrap_cells([[ch, None, None] for ch in line.expandtabs(self.ts)], ind, width))
-        while self.top < self.r:
-            used = sum(rows_of(r) for r in range(self.top, min(last, self.r + so) + 1))
-            if used <= rows:
+        if self.top >= self.r:
+            return
+        # Up from the cursor till the screen is full: a jump to the end of a
+        # long file measures a screen of lines, not all of them.
+        top, used = self.r, sum(rows_of(r) for r in range(self.r, min(last, self.r + so) + 1))
+        while top > self.top:
+            used += rows_of(top - 1)
+            if used > rows:
                 break
-            self.top += 1
+            top -= 1
+        self.top = top
 
     def help_lines(self):
         width = max(30, self.cols - 4)
@@ -3492,6 +3498,59 @@ class WindowsTerm:
             self.k.SetConsoleMode(h, mode)
 
 
+# Opened from lsx: its bar (jobs, headlines, what is playing, the battery,
+# the time) stays along the bottom. lsx writes it to the file LSX_BAR names.
+
+BAR_BATTERY = {"good": "38;5;16;48;5;71", "mid": "38;5;16;48;5;178", "low": "38;5;16;48;5;167", "empty": "38;5;255;48;5;240"}
+
+
+def read_bar(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+        return got if isinstance(got, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def bar_battery(battery, bolt):
+    """The charge filled in over 8 cells, the percent inside, a nub at the end."""
+    if not isinstance(battery, (list, tuple)) or not battery or not isinstance(battery[0], (int, float)):
+        return ""
+    pct = int(battery[0])
+    full = max(0, min(8, int(pct / 100 * 8 + 0.5)))
+    label = ((bolt if battery[1:2] == ["charging"] else "") + "%d%%" % pct).center(8)
+    if NO_COLOR:
+        return label.strip() + "   "
+    kind = "low" if pct <= 20 else "mid" if pct <= 40 else "good"
+    return sgr(BAR_BATTERY[kind]) + label[:full] + sgr(BAR_BATTERY["empty"]) + label[full:] + \
+        sgr("38;5;240") + "\u258c" + OFF + "   "
+
+
+def bar_line(data, width, clock, bolt=""):
+    """lsx's bar as one row: the time always, then the battery, what is
+    playing, the jobs and the headlines, as far as there is room."""
+    def said(name):
+        return "".join(ch for ch in str(data.get(name) or "") if ch.isprintable()).strip()
+    right = bar_battery(data.get("battery"), bolt or "\u03df") + ui("name", clock) + " "
+    if cells(right) > width - 1:
+        right = ui("name", clock) + " "
+    room = width - cells(right) - 1
+    media = said("media")
+    if media and room > 12:
+        media = fit(media, min(room - 3, max(10, room // 2)))
+        right = ui("info", media) + "   " + right
+        room -= cells(media) + 3
+    left = ""
+    for name, style in (("left", "tool"), ("news", "dim")):
+        text = said(name)
+        if text and room > 8:
+            text = fit(text, room - 2)
+            left += ui(style, text) + "  "
+            room -= cells(text) + 2
+    return " " + left + " " * max(0, room) + right
+
+
 SHAPES = {"block": E + "[2 q", "bar": E + "[6 q"}
 
 
@@ -3510,10 +3569,17 @@ def run(ed):
     out.write(modes_on + (mouse_on if ed.mouse else ""))
     out.flush()
     last, mouse = [], ed.mouse
+    bar_file, bar = os.environ.get("LSX_BAR"), {}
     try:
         while not ed.quit:
             size = shutil.get_terminal_size((80, 24))
-            screen, cursor, shape = ed.render(size.lines, size.columns)
+            if bar_file:
+                bar = read_bar(bar_file) or bar         # (caught between two writes: the one before)
+            if bar and size.lines >= 8:
+                screen, cursor, shape = ed.render(size.lines - 1, size.columns)
+                screen = screen + [bar_line(bar, size.columns, time.strftime("%H:%M:%S"), os.environ.get("LSX_BOLT", ""))]
+            else:
+                screen, cursor, shape = ed.render(size.lines, size.columns)
             parts = [E + "[?2026h" + E + "[?25l"]
             if len(last) != len(screen):
                 parts.append(E + "[2J")

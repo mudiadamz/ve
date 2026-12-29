@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ve  # noqa: E402
@@ -763,6 +764,71 @@ class Screen(unittest.TestCase):
         typed(ed, "G")
         ed.render()
         self.assertTrue(ed.top <= ed.r < ed.top + ed.text_rows())
+
+
+class LongFiles(unittest.TestCase):
+    """A jump in a wrapped file measures the lines near the cursor only."""
+
+    def slow_top(self, ed):
+        """Where the view belongs, by trying every line from the top on."""
+        ed.clamp()
+        rows, width, last = ed.text_rows(), ed.text_width(), len(ed.lines) - 1
+        so = min(3, (rows - 1) // 2)
+        top = max(0, ed.r - so) if ed.r < ed.top + so else ed.top
+
+        def rows_of(r):
+            line = ed.lines[r]
+            return 1 if len(line) <= width else len(ed.wrap_cells([[ch, None, None] for ch in line], 0, width))
+        while top < ed.r and sum(rows_of(r) for r in range(top, min(last, ed.r + so) + 1)) > rows:
+            top += 1
+        return top
+
+    def test_the_view_is_where_it_was_before(self):
+        text_ = "\n".join("word " * (i * 7 % 60) for i in range(120))
+        ed = editor(text_, lang="text", rows=14, cols=50)
+        for r in (0, 5, 119, 60, 64, 71, 70, 20, 118, 3, 90):
+            ed.r, ed.c = r, 0
+            wanted = self.slow_top(ed)
+            ed.keep_in_view()
+            self.assertEqual(ed.top, wanted, r)
+
+    def test_a_jump_to_the_end_measures_few_lines(self):
+        ed = editor("\n".join(["a line of a log"] * 20000), lang="text", rows=30)
+        with mock.patch.object(ve, "cells", side_effect=ve.cells) as measured:
+            typed(ed, "G")
+            ed.keep_in_view()
+        self.assertLess(measured.call_count, 200)
+        self.assertEqual(ed.r, 19999)
+
+
+class LsxBar(unittest.TestCase):
+    DATA = {"left": "2 jobs", "news": "a headline", "media": "a song", "battery": [74, "on battery", None]}
+
+    def test_all_of_it_and_as_wide_as_the_window(self):
+        for width in (120, 80, 60, 40, 24):
+            row = plain(ve.bar_line(self.DATA, width, "12:34:56"))
+            self.assertEqual(ve.cells(row), width, row)
+            self.assertTrue(row.endswith("12:34:56 "), row)
+        row = plain(ve.bar_line(self.DATA, 120, "12:34:56"))
+        for part in ("2 jobs", "a headline", "a song", "74%"):
+            self.assertIn(part, row)
+
+    def test_long_words_are_cut(self):
+        row = plain(ve.bar_line(dict(self.DATA, news="n" * 500, media="m" * 500), 80, "12:34:56"))
+        self.assertEqual(ve.cells(row), 80)
+
+    def test_nothing_but_the_time(self):
+        self.assertEqual(plain(ve.bar_line({"battery": None}, 30, "12:34:56")).strip(), "12:34:56")
+
+    def test_escape_codes_in_it_do_nothing(self):
+        self.assertNotIn("\x1b[2J", ve.bar_line({"news": "a\x1b[2Jb"}, 60, "12:34:56"))
+
+    def test_a_file_that_is_not_there_or_half_written(self):
+        p = os.path.join(TMP, "bar.json")
+        self.assertIsNone(ve.read_bar(p))
+        with open(p, "w") as f:
+            f.write('{"left": "2 jo')
+        self.assertIsNone(ve.read_bar(p))
 
 
 class Settings(unittest.TestCase):

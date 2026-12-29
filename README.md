@@ -70,6 +70,7 @@ ve script.py:120    open it at line 120
 
 ## Good to know
 
+- Opened from `lsx`, it keeps lsx's bar along the bottom.
 - One file at a time: no splits, tabs or plugins.
 - On Windows the mouse wheel scrolls; clicking and dragging work on Linux and macOS only, so far.
 - Save before you close the terminal's window: ve cannot ask then, and unsaved text is lost.

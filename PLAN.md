@@ -13,7 +13,7 @@ Someone who has never seen ve can install it, learn it and trust it with a file.
 - [x] README for users
 - [x] Tests on Windows, Linux and macOS, and a release from a tag (workflows written; they run once this is on GitHub)
 - [ ] On GitHub, with a licence (Adam decides: public or private, which licence)
-- [ ] Tag `v1.0.0`: the first downloads
+- [ ] Tag `v1.0.1`: the first downloads
 
 ## 1.1 - what people will miss first
 
